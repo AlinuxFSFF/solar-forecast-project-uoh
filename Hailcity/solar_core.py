@@ -24,12 +24,13 @@ FORECAST_LOG_FILE = BASE / "model" / "forecast_log.json"
 MAX_LOG_DAYS = 365             # Maximum sequential verification history kept (1 full year)
 
 STATION = {
-    "name": "Hail",
-    "city": "Hail",
-    "lat": 27.5114, "lon": 41.6907, "altitude_m": 968,
+    "name": "Riyadh",
+    "city": "Riyadh",
+    "lat": 24.7206, "lon": 46.7056, "altitude_m": 614,
+    "plant_type": "Virtual / Simulated PV Plant (1,000 kWp — not connected to physical SCADA meters)",
     "tilt": "25° (fixed)", "azimuth": "180° (South)",
     "system_loss": "14 %", "gamma": "-0.35 % / °C",
-    "data_source": "NASA POWER hourly (trained on full 2024–2025) · Open-Meteo 24h Day-Ahead forecasts",
+    "data_source": "NASA POWER (historical training) · Open-Meteo Weather & Air Quality APIs · Simulated PV (pvlib)",
 }
 CITY = STATION
 
@@ -37,17 +38,17 @@ CITY = STATION
 PARAM_SPECS = {
     "peak_irr": ("Solar Irradiance (W/m²) — daily peak", 0, 0.0, 1500.0),
     "max_temp": ("Temperature (°C) — daily max", 1, -50.0, 65.0),
-    "cloud": ("Cloud Cover (%) — daily mean", 0, 0.0, 100.0),
-    "humidity": ("Humidity (%) — daily mean", 0, 0.0, 100.0),
-    "wind": ("Wind Speed (m/s) — daily mean", 1, 0.0, 60.0),
-    "dust": ("Dust Index (AOD) — daily mean", 2, 0.0, 10.0),
-    "rain_prob": ("Rain Probability (%) — daily max", 0, 0.0, 100.0),
+    "cloud": ("Cloud Cover (%) — 24h daily mean", 0, 0.0, 100.0),
+    "humidity": ("Humidity (%) — 24h daily mean", 0, 0.0, 100.0),
+    "wind": ("Wind Speed at 2 m (m/s) — daily mean", 1, 0.0, 60.0),
+    "dust": ("Atmospheric AOD (550 nm) — daily mean", 2, 0.0, 10.0),
+    "rain_prob": ("Precipitation Probability (%) — daily max", 0, 0.0, 100.0),
 }
 
 # Hard physical limits on Earth's surface (only true physical/mathematical impossibilities are blocked)
 SCIENTIFIC_BOUNDS = {
     "peak_irr": (0.0, 1361.0),    # 0 to Top-of-Atmosphere Solar Constant (1,361 W/m²)
-    "max_temp": (-50.0, 60.0),    # Physical ambient air envelope on Earth (°C)
+    "max_temp": (-50.0, 57.0),    # WMO recorded ambient air temperature envelope on Earth (max 56.7 °C)
     "cloud": (0.0, 100.0),
     "humidity": (0.0, 100.0),
     "wind": (0.0, 50.0),
@@ -55,21 +56,21 @@ SCIENTIFIC_BOUNDS = {
     "rain_prob": (0.0, 100.0),
 }
 
-# Historical local climate envelope for Hail City (outside -> forecasts immediately with a climatic warning)
+# Historical local climate envelope for Riyadh City (outside -> forecasts immediately with a climatic warning)
 CLIMATE_BOUNDS = {
-    "peak_irr": (80.0, 1200.0),
-    "max_temp": (-2.0, 49.0),
+    "peak_irr": (80.0, 1180.0),
+    "max_temp": (5.0, 52.0),
     "cloud": (0.0, 100.0),
-    "humidity": (2.0, 99.0),
-    "wind": (0.2, 17.0),
+    "humidity": (2.0, 98.0),
+    "wind": (0.2, 16.0),
     "dust": (0.02, 3.5),
     "rain_prob": (0.0, 100.0),
 }
-COLD_DAY_MAX_C = 12.0
+COLD_DAY_MAX_C = 16.0
 SEASON_WINDOW_DAYS = 15        # +- days around the forecast day used for seasonal typical ranges
 
-# Internal confidence states
-STATE_OK, STATE_LOW, STATE_BAD = "Reliable", "Low confidence", "Unreliable (forced)"
+# Internal advisory states (no uncalibrated confidence rating)
+STATE_OK, STATE_LOW, STATE_BAD = "Normal", "Advisory", "Forced (out of bounds)"
 
 # Alert thresholds
 HEAT_ALERT_C = 45.0            # daily max temperature -> cell derating
@@ -337,11 +338,27 @@ def seasonal_ranges(daily_tbl, date, window=SEASON_WINDOW_DAYS):
     return out
 
 
+def variable_cloud_advisory(inputs, clear_sky_peak=None):
+    """Returns the standard meteorological advisory dict when high 24h average cloud cover
+    coincides with stronger solar irradiance periods (normal variable cloudiness, not a contradiction)."""
+    cloud = float(inputs.get("cloud", 0.0))
+    peak_irr = float(inputs.get("peak_irr", 0.0))
+    if cloud >= 60.0 and clear_sky_peak is not None and clear_sky_peak > 0 and peak_irr >= clear_sky_peak * 0.45:
+        return {
+            "title": "Weather Advisory — Variable Cloud Cover",
+            "message": (
+                "High average cloud cover with periods of stronger solar irradiance. "
+                "Solar power production may fluctuate throughout the day."
+            ),
+        }
+    return None
+
+
 def validate_inputs(inputs, ranges, clear_sky_peak=None):
     """Returns (issues, warnings).
     - issues: ONLY true physical/mathematical impossibilities on Earth (blocked unless forced).
-    - warnings: unusual seasonal values, local climatic extremes, or cross-variable physical inconsistencies
-      (forecast ALWAYS runs immediately and displays clear warnings)."""
+    - warnings: unusual seasonal values, local climatic extremes, or clear physical inconsistencies
+      (forecast ALWAYS runs immediately without any uncalibrated 'Low Confidence' label)."""
     issues, warnings = [], []
     city_label = STATION.get("city", STATION["name"])
     for k, v in inputs.items():
@@ -349,14 +366,20 @@ def validate_inputs(inputs, ranges, clear_sky_peak=None):
         clim_lo = r.get("clim_lo", r["lo"])
         clim_hi = r.get("clim_hi", r["hi"])
         if v < r["lo"] or v > r["hi"]:
-            issues.append(f"{name} = {v} is physically impossible on Earth's surface (physical bounds: {r['lo']} – {r['hi']}).")
+            issues.append(f"{name} = {v} is physically unrealistic on Earth's surface (physical bounds: {r['lo']} – {r['hi']}).")
+        elif k == "peak_irr" and float(v) == 0.0:
+            warnings.append(
+                f"Solar Irradiance = 0.0 W/m² represents a hypothetical zero-sunlight scenario "
+                f"(outside {city_label}'s historical daylight peak range of {clim_lo} – {clim_hi} W/m²). "
+                f"PV production is physically set to 0.0 kW."
+            )
         elif v < clim_lo or v > clim_hi:
             warnings.append(
                 f"{name} = {v} is outside {city_label}'s historical climate envelope ({clim_lo} – {clim_hi}); "
-                f"model is extrapolating."
+                f"model is extrapolating beyond training history."
             )
         elif v < r["typ_lo"] or v > r["typ_hi"]:
-            warnings.append(f"{name} = {v} is unusual for this season in {city_label} (typical {r['typ_lo']} – {r['typ_hi']}).")
+            warnings.append(f"{name} = {v} is outside typical seasonal values for {city_label} ({r['typ_lo']} – {r['typ_hi']}).")
 
     peak_irr = float(inputs.get("peak_irr", 0.0))
     max_temp = float(inputs.get("max_temp", 25.0))
@@ -366,55 +389,42 @@ def validate_inputs(inputs, ranges, clear_sky_peak=None):
     dust = float(inputs.get("dust", 0.3))
     rain_prob = float(inputs.get("rain_prob", 0.0))
 
-    # Cross-variable physical & meteorological consistency checks (warn, never block)
+    # Physical & meteorological cross-checks (note: high daily mean cloud cover with strong
+    # midday irradiance is handled as a Variable Cloud Cover weather advisory, NOT a contradiction).
     if rain_prob >= 60.0 and cloud <= 20.0:
         warnings.append(
-            f"Cross-check: High rain probability ({rain_prob:.0f}%) rarely occurs with nearly clear skies ({cloud:.0f}% clouds)."
+            f"Note: High precipitation probability ({rain_prob:.0f}%) rarely occurs with nearly clear skies ({cloud:.0f}% clouds)."
         )
     if rain_prob >= 60.0 and humidity < 30.0:
         warnings.append(
-            f"Cross-check: High rain probability ({rain_prob:.0f}%) rarely occurs with very low humidity ({humidity:.0f}%)."
+            f"Note: High precipitation probability ({rain_prob:.0f}%) rarely occurs with very low humidity ({humidity:.0f}%)."
         )
     if clear_sky_peak is not None and clear_sky_peak > 0:
-        if peak_irr > clear_sky_peak * 1.12:
+        if peak_irr > clear_sky_peak * 1.15:
             warnings.append(
-                f"Cross-check: Peak irradiance ({peak_irr:.0f} W/m²) exceeds the astronomical clear-sky peak "
+                f"Note: Peak irradiance ({peak_irr:.0f} W/m²) exceeds the astronomical clear-sky peak "
                 f"for this date (~{clear_sky_peak:.0f} W/m²)."
             )
-        if cloud >= 70.0:
-            max_cloudy_irr = clear_sky_peak * max(0.35, 1.08 - 0.0062 * cloud)
-            if peak_irr > max_cloudy_irr:
-                warnings.append(
-                    f"Cross-check: Heavy cloud cover ({cloud:.0f}%) contradicts high peak irradiance ({peak_irr:.0f} W/m²; "
-                    f"normally ≤ ~{max_cloudy_irr:.0f} W/m² under {cloud:.0f}% cloud cover)."
-                )
-        if cloud <= 15.0 and dust < 0.90 and peak_irr < clear_sky_peak * 0.50:
+        if peak_irr > 0.0 and cloud <= 15.0 and dust < 0.90 and peak_irr < clear_sky_peak * 0.45:
             warnings.append(
-                f"Cross-check: Low peak irradiance ({peak_irr:.0f} W/m²) contradicts nearly clear skies "
-                f"({cloud:.0f}% clouds) and normal dust (AOD {dust:.2f})."
+                f"Note: Low peak irradiance ({peak_irr:.0f} W/m²) is unusual under nearly clear skies "
+                f"({cloud:.0f}% clouds) and moderate atmospheric AOD ({dust:.2f})."
             )
-        if dust >= 1.80:
-            max_dust_irr = clear_sky_peak * float(np.exp(-0.16 * (dust - 0.4))) * 1.12
-            if peak_irr > max_dust_irr:
-                warnings.append(
-                    f"Cross-check: Severe dust storm (AOD {dust:.2f}) contradicts unattenuated peak irradiance "
-                    f"({peak_irr:.0f} W/m²; heavy aerosols typically limit peak GHI below ~{max_dust_irr:.0f} W/m²)."
-                )
 
     if (max_temp >= 45.0 and humidity >= 55.0) or (max_temp >= 40.0 and humidity >= 75.0):
         warnings.append(
-            f"Cross-check: Max temperature ({max_temp:.1f}°C) combined with high daily humidity ({humidity:.0f}%) "
-            f"exceeds realistic continental wet-bulb thermodynamic limits."
+            f"Note: Max temperature ({max_temp:.1f}°C) combined with high daily humidity ({humidity:.0f}%) "
+            f"exceeds typical continental wet-bulb thermodynamic limits."
         )
     if humidity >= 85.0 and cloud <= 15.0:
         warnings.append(
-            f"Cross-check: Very high daily humidity ({humidity:.0f}%) rarely occurs with clear skies ({cloud:.0f}% clouds)."
+            f"Note: Very high daily humidity ({humidity:.0f}%) rarely occurs with clear skies ({cloud:.0f}% clouds)."
         )
     if humidity >= 85.0 and dust >= 1.50:
-        warnings.append("Cross-check: Very high humidity together with a heavy dust storm is a rare meteorological combination.")
+        warnings.append("Note: Very high humidity together with elevated atmospheric AOD is a rare meteorological combination.")
     if wind >= 12.0 and dust < 0.15 and humidity < 70.0:
         warnings.append(
-            f"Cross-check: Strong wind ({wind:.1f} m/s) in an arid region rarely occurs with near-zero dust (AOD {dust:.2f})."
+            f"Note: Strong wind ({wind:.1f} m/s) in an arid region rarely occurs with very low atmospheric AOD ({dust:.2f})."
         )
     return issues, warnings
 
@@ -507,11 +517,6 @@ def describe_day_state(Xday, pred, inputs=None, issues=None, warnings=None):
         temp_tag if temp_tag == "Hot" else None,
         hum_tag,
     ) if t is not None]
-
-    if warnings:
-        main_label = active[0] if active else sky
-        detail_label = f"Low confidence ({len(warnings)} warning{'s' if len(warnings) > 1 else ''})"
-        return main_label, detail_label, "orange"
 
     if not active and out_tag == "Low Output":
         return "Low Output", sky, "red"
@@ -981,13 +986,13 @@ def operational_decision(pred_energy_kwh, thresholds=None, maint_info=None):
         }
     elif kwh < high_threshold:
         return {
-            "decision": "Standard Operation",
-            "tier": "Standard Generation (above seasonal P10)",
-            "details": f"Forecast energy ({kwh:,.1f} kWh) is above the very-low-output threshold ({low_threshold:,.1f} kWh). Continue standard operations and compare supply with expected demand.",
-            "action": "Standard Grid Dispatch",
+            "decision": "Normal Generation",
+            "tier": "Normal Generation (above seasonal P10)",
+            "details": f"Forecast energy ({kwh:,.1f} kWh) is above the very-low-output threshold ({low_threshold:,.1f} kWh). Continue normal operations and compare supply with expected demand.",
+            "action": "Recommended Normal Operation",
             "color": "#2B6CC4",
             "icon": "ℹ",
-            "badge": "Standard Operation",
+            "badge": "Normal Generation",
         }
     else:
         return {
@@ -1085,18 +1090,68 @@ def summarize_weather_impact(entry, dust_thr=None):
     return "  ·  ".join(parts)
 
 
-def diagnose_deviation(actual_kw, forecast_kw, actual_irr, forecast_irr, threshold_pct=15.0, target_date=None, entry=None, dust_thr=None):
+def compute_weather_corrected_forecast(model, features, entry, clim, target_date=None):
+    """Re-calculates expected PV production (kW) using the ML model with actual/observed weather
+    for all hours where observed weather is available (future hours remain NaN).
+    This separates weather forecast error (Day-Ahead Forecast vs Weather-Corrected Forecast)
+    from residual PV performance difference (Weather-Corrected Forecast vs Simulated PV Production)."""
+    if not entry or entry.get("actual_irr") is None:
+        return None
+    t_day = pd.Timestamp(target_date if target_date is not None else entry["target_date"]).normalize()
+    idx = pd.date_range(t_day, periods=24, freq="h", name="Datetime")
+
+    def _arr(key):
+        raw = entry.get(key)
+        if raw is None:
+            return np.full(24, np.nan, dtype=float)
+        vals = [float(v) if v is not None and pd.notna(v) else np.nan for v in list(raw)[:24]]
+        if len(vals) < 24:
+            vals.extend([np.nan] * (24 - len(vals)))
+        return np.asarray(vals, dtype=float)
+
+    doy = min(int(t_day.dayofyear), 365)
+    cs_vals = clim.values[doy - 1, :24]
+    X_obs = pd.DataFrame({
+        "Irradiance": _arr("actual_irr"),
+        "Clear Sky Irradiance": cs_vals,
+        "Temperature": _arr("actual_temp"),
+        "Humidity": _arr("actual_humidity"),
+        "Cloud Cover": _arr("actual_cloud"),
+        "Wind Speed": _arr("actual_wind"),
+        "Dust": _arr("actual_dust"),
+        "Hour": idx.hour,
+        "Day of Year": idx.dayofyear,
+    }, index=idx)
+
+    # Fallback to forecast weather for any secondary missing column on hours where actual_irr exists
+    for col, fkey in (("Humidity", "forecast_humidity"), ("Cloud Cover", "forecast_cloud"),
+                      ("Wind Speed", "forecast_wind"), ("Dust", "forecast_dust"), ("Temperature", "forecast_temp")):
+        missing = X_obs[col].isna() & X_obs["Irradiance"].notna()
+        if missing.any() and entry.get(fkey) is not None:
+            X_obs.loc[missing, col] = _arr(fkey)[missing.values]
+
+    valid_mask = X_obs[list(features)].notna().all(axis=1)
+    out = pd.Series(np.nan, index=idx, dtype=float, name="Weather-Corrected Forecast (kW)")
+    if valid_mask.any():
+        p_valid = predict(model, X_obs.loc[valid_mask], features)
+        out.loc[valid_mask] = p_valid.values
+    return out
+
+
+def diagnose_deviation(actual_kw, forecast_kw, actual_irr, forecast_irr, threshold_pct=15.0,
+                       target_date=None, entry=None, dust_thr=None, weather_corrected_kw=None,
+                       is_preliminary=False):
     """
-    Post-Day Diagnostic Engine — Separating NWP Weather Error from PV Degradation / Soiling
-    (Sections 5 & 10 in project architecture):
-    - Case A: High power deviation + low weather error -> PV Performance Issue -> Schedule Panel Inspection & Cleaning
-    - Case B: High power deviation + high weather error -> NWP Weather Forecast Error -> Evaluate Weather Data Source (PV Panels OK)
-    - Case C: Power deviation within acceptable limit -> Normal Operation
+    Verification & Diagnostic Engine — Separating Weather Forecast Error from Possible PV Underperformance:
+    - Uses Weather-Corrected Forecast (ML model re-run on observed weather) when available.
+    - Residual Performance Difference = Weather-Corrected Forecast - Simulated PV Production.
+    - Never confirms a hardware fault automatically without field evidence ('Possible Underperformance').
     """
     a_kw = np.asarray(actual_kw, dtype=float)
     f_kw = np.asarray(forecast_kw, dtype=float)
     a_ir = np.asarray(actual_irr, dtype=float)
     f_ir = np.asarray(forecast_irr, dtype=float)
+    wc_kw = np.asarray(weather_corrected_kw, dtype=float) if weather_corrected_kw is not None else None
     weather_note = summarize_weather_impact(entry, dust_thr=dust_thr) if entry is not None else ""
 
     m_info = None
@@ -1108,15 +1163,20 @@ def diagnose_deviation(actual_kw, forecast_kw, actual_irr, forecast_irr, thresho
     valid_mask = ~np.isnan(a_kw) & ~np.isnan(f_kw) & (f_kw + a_kw > 0.5)
     if not np.any(valid_mask):
         return {
-            "status": "Awaiting Actual Generation",
-            "diagnosis": "Day-ahead verification pending",
-            "cause": "Actual generation data for this operational day has not been recorded yet.",
-            "action": "Awaiting telemetry data",
+            "status": "Verification Pending",
+            "diagnosis": "Awaiting daylight production data for verification",
+            "cause": "Simulated PV production data for active daylight hours is not yet available.",
+            "action": "Awaiting Verification Data",
             "power_dev_pct": 0.0,
             "weather_err_pct": 0.0,
+            "residual_dev_pct": 0.0,
+            "forecast_kwh": float(np.nansum(f_kw)),
+            "weather_corrected_kwh": float("nan"),
+            "simulated_kwh": float("nan"),
+            "residual_diff_kwh": float("nan"),
             "color": "#6B7C99",
             "icon": "⏳",
-            "badge": "Pending Telemetry",
+            "badge": "Verification Pending",
             "weather_note": weather_note,
         }
 
@@ -1125,132 +1185,171 @@ def diagnose_deviation(actual_kw, forecast_kw, actual_irr, forecast_irr, thresho
     denom_kw = max(sum_a_kw, sum_f_kw)
     power_dev_pct = float(abs(sum_f_kw - sum_a_kw) / denom_kw * 100.0) if denom_kw > 0 else 0.0
 
-    valid_irr = ~np.isnan(a_ir) & ~np.isnan(f_ir) & (f_ir + a_ir > 5.0)
-    if np.any(valid_irr):
-        sum_a_ir = float(np.sum(a_ir[valid_irr]))
-        sum_f_ir = float(np.sum(f_ir[valid_irr]))
-        denom_ir = max(sum_a_ir, sum_f_ir)
-        weather_err_pct = float(abs(sum_f_ir - sum_a_ir) / denom_ir * 100.0) if denom_ir > 0 else 0.0
+    has_wc = wc_kw is not None and np.any(~np.isnan(wc_kw[valid_mask]))
+    if has_wc:
+        wc_valid = valid_mask & ~np.isnan(wc_kw)
+        sum_wc_kw = float(np.sum(wc_kw[wc_valid]))
+        sum_f_wc = float(np.sum(f_kw[wc_valid]))
+        sum_a_wc = float(np.sum(a_kw[wc_valid]))
+        denom_w = max(sum_f_wc, sum_wc_kw)
+        weather_err_pct = float(abs(sum_f_wc - sum_wc_kw) / denom_w * 100.0) if denom_w > 0 else 0.0
+        denom_r = max(sum_wc_kw, sum_a_wc)
+        residual_diff_kwh = sum_wc_kw - sum_a_wc
+        residual_dev_pct = float(abs(residual_diff_kwh) / denom_r * 100.0) if denom_r > 0 else 0.0
     else:
-        weather_err_pct = 0.0
+        sum_wc_kw = float("nan")
+        residual_diff_kwh = float("nan")
+        valid_irr = ~np.isnan(a_ir) & ~np.isnan(f_ir) & (f_ir + a_ir > 5.0)
+        if np.any(valid_irr):
+            sum_a_ir = float(np.sum(a_ir[valid_irr]))
+            sum_f_ir = float(np.sum(f_ir[valid_irr]))
+            denom_ir = max(sum_a_ir, sum_f_ir)
+            weather_err_pct = float(abs(sum_f_ir - sum_a_ir) / denom_ir * 100.0) if denom_ir > 0 else 0.0
+        else:
+            weather_err_pct = 0.0
+        residual_dev_pct = max(0.0, power_dev_pct - weather_err_pct)
+
+    common_nums = {
+        "power_dev_pct": round(power_dev_pct, 2),
+        "weather_err_pct": round(weather_err_pct, 2),
+        "residual_dev_pct": round(residual_dev_pct, 2),
+        "forecast_kwh": round(sum_f_kw, 2),
+        "weather_corrected_kwh": round(sum_wc_kw, 2) if np.isfinite(sum_wc_kw) else float("nan"),
+        "simulated_kwh": round(sum_a_kw, 2),
+        "residual_diff_kwh": round(residual_diff_kwh, 2) if np.isfinite(residual_diff_kwh) else float("nan"),
+        "weather_note": weather_note,
+    }
 
     is_past_day = target_date is not None and pd.Timestamp(target_date).normalize() < _riyadh_now().normalize()
     if m_info is not None and (is_past_day or not m_info.get("completed", False)):
-        note = m_info.get("note", "Scheduled preventive maintenance & panel inspection")
+        note = m_info.get("note", "Scheduled maintenance")
+        m_lbl = maint_type_label(m_info)
         if m_info.get("all_day", True):
             return {
-                "status": "PV System Offline — Scheduled Maintenance (24h)",
-                "diagnosis": "Planned 24-hour PV system outage (Actual 0.0 kW · Forecast remains active)",
-                "cause": f"{note} · PV system was isolated for full-day scheduled maintenance; actual output was 0.0 kW while the day-ahead weather forecast remained active.",
-                "action": "Planned Outage — Resume Normal Ops Post-Maintenance",
-                "power_dev_pct": round(power_dev_pct, 2),
-                "weather_err_pct": round(weather_err_pct, 2),
-                "color": "#B8620A",    # Orange
+                "status": f"Scheduled {m_lbl} (24h Outage)",
+                "diagnosis": "Planned 24-hour PV outage (Simulated PV 0.0 kW · Day-ahead forecast active)",
+                "cause": f"{note} · PV system was scheduled offline for full-day {m_lbl.lower()}.",
+                "action": "Resume Normal Operation Post-Maintenance",
+                "color": "#B8620A",
                 "icon": "🛠",
-                "badge": "Scheduled Maintenance (24h)",
-                "weather_note": weather_note,
+                "badge": f"Scheduled {m_lbl} (24h)",
+                **common_nums,
             }
         win_s = format_maint_window(m_info)
         return {
-            "status": f"Scheduled Maintenance Window ({win_s})",
-            "diagnosis": f"Planned PV system outage during {win_s} (curtailed output during window · Forecast active)",
-            "cause": f"{note} · Power deviation reflects planned PV system disconnection during {win_s} while the day-ahead weather forecast remained active.",
-            "action": "Planned Window Outage — Normal Ops Outside Window",
-            "power_dev_pct": round(power_dev_pct, 2),
-            "weather_err_pct": round(weather_err_pct, 2),
+            "status": f"Scheduled {m_lbl} ({win_s})",
+            "diagnosis": f"Planned PV outage during {win_s} (curtailed output during maintenance window)",
+            "cause": f"{note} · Production deviation reflects planned PV disconnection during {win_s}.",
+            "action": "Continue Normal Operation Outside Window",
             "color": "#B8620A",
             "icon": "🛠",
-            "badge": f"Maintenance ({win_s})",
-            "weather_note": weather_note,
+            "badge": f"{m_lbl} ({win_s})",
+            **common_nums,
         }
 
-    power_high = power_dev_pct >= threshold_pct
-    is_shortfall = sum_a_kw < sum_f_kw
-    weather_high = (weather_err_pct >= 8.0) or ((power_dev_pct - weather_err_pct) < 12.0)
+    prefix = "Preliminary — " if is_preliminary else ""
+    if has_wc:
+        possible_underperf = (residual_dev_pct >= threshold_pct) and (sum_a_kw < sum_wc_kw)
+        weather_miss = (power_dev_pct >= threshold_pct) and (not possible_underperf)
+    else:
+        power_high = power_dev_pct >= threshold_pct
+        is_shortfall = sum_a_kw < sum_f_kw
+        weather_high = (weather_err_pct >= 8.0) or ((power_dev_pct - weather_err_pct) < 12.0)
+        possible_underperf = power_high and is_shortfall and not weather_high
+        weather_miss = power_high and not possible_underperf
 
-    if power_high and is_shortfall and not weather_high:
+    if possible_underperf:
         return {
-            "status": "PV System Performance Issue (Potential Fault)",
-            "diagnosis": "Power shortfall with normal weather · Inspection needed",
-            "cause": "Significant power shortfall despite measured irradiance matching day-ahead NWP forecast (indicates heavy panel soiling, string fault, or inverter clipping).",
-            "action": "Schedule Urgent Inspection & Cleaning",
-            "power_dev_pct": round(power_dev_pct, 2),
-            "weather_err_pct": round(weather_err_pct, 2),
-            "color": "#C0392B",    # Red
-            "icon": "⚠️ 🛠",
-            "badge": "Immediate Inspection Required",
-            "weather_note": weather_note,
+            "status": f"{prefix}Possible Underperformance",
+            "diagnosis": "Residual production shortfall remains after weather correction · Field inspection recommended",
+            "cause": (
+                "Simulated PV production is notably below the weather-corrected forecast. "
+                "This suggests possible underperformance (e.g., panel soiling, shading, or equipment derating) "
+                "and warrants field inspection rather than confirming a fault automatically."
+            ),
+            "action": "Inspect PV System",
+            "color": "#C0392B",
+            "icon": "⚠️",
+            "badge": "Possible Underperformance",
+            **common_nums,
         }
-    elif power_high and not is_shortfall:
+    elif weather_miss and sum_a_kw > sum_f_kw:
         return {
-            "status": "NWP Forecast Miss — Solar Surplus (Hardware Normal)",
-            "diagnosis": "Clearer skies than forecast · Generation surplus",
-            "cause": "Actual solar irradiance exceeded day-ahead NWP forecast due to faster cloud clearing; PV array and inverters operated normally.",
-            "action": "No Action Required (Surplus Yield)",
-            "power_dev_pct": round(power_dev_pct, 2),
-            "weather_err_pct": round(weather_err_pct, 2),
-            "color": "#2B6CC4",    # Blue
-            "icon": "☀ ℹ",
-            "badge": "Weather Surplus (Panels OK)",
-            "weather_note": weather_note,
+            "status": f"{prefix}Weather Forecast Error (Higher Solar Yield)",
+            "diagnosis": "Clearer weather than forecast · Residual PV performance within acceptable limits",
+            "cause": "Observed solar irradiance exceeded the day-ahead weather forecast. After correcting for actual weather, PV production aligns with expected performance.",
+            "action": "Continue Normal Operation",
+            "color": "#2B6CC4",
+            "icon": "☀",
+            "badge": "Weather Forecast Error",
+            **common_nums,
         }
-    elif power_high:
+    elif weather_miss:
         return {
-            "status": "NWP Forecast Miss (Hardware Normal)",
-            "diagnosis": "Weather-driven variance · Solar assets operating normally",
-            "cause": "Actual irradiance dropped below day-ahead NWP forecast due to cloud cover shifts; PV array and inverters operated normally for received sunlight.",
-            "action": "No Action Required (Weather Variance)",
-            "power_dev_pct": round(power_dev_pct, 2),
-            "weather_err_pct": round(weather_err_pct, 2),
-            "color": "#2B6CC4",    # Blue
-            "icon": "🌦 ℹ",
-            "badge": "Weather Variance (Panels OK)",
-            "weather_note": weather_note,
+            "status": f"{prefix}Weather Forecast Error (Lower Solar Yield)",
+            "diagnosis": "Weather-driven shortfall · Residual PV performance within acceptable limits",
+            "cause": "Observed solar irradiance was lower than the day-ahead weather forecast (e.g., unexpected cloud cover). After correcting for actual weather, PV production aligns with expected performance.",
+            "action": "Continue Normal Operation",
+            "color": "#2B6CC4",
+            "icon": "🌦",
+            "badge": "Weather Forecast Error",
+            **common_nums,
         }
     else:
         return {
-            "status": "Normal & Stable Operation",
-            "diagnosis": "Power and weather deviations within tolerance",
-            "cause": "PV generation, solar irradiance, and thermal conditions closely matched day-ahead model predictions.",
-            "action": "Maintain Normal Operations",
-            "power_dev_pct": round(power_dev_pct, 2),
-            "weather_err_pct": round(weather_err_pct, 2),
-            "color": "#1E7B4C",    # Green
+            "status": f"{prefix}Normal Performance Within Acceptable Limits",
+            "diagnosis": "Forecast, weather-corrected model, and simulated PV production are within tolerance",
+            "cause": "Simulated PV production closely matches the weather-corrected expectation and day-ahead forecast.",
+            "action": "Continue Normal Operation",
+            "color": "#1E7B4C",
             "icon": "✔",
-            "badge": "Operating Within Tolerance",
-            "weather_note": weather_note,
+            "badge": "Normal Operation",
+            **common_nums,
         }
 
 
 # ------------------------------------------------------------------ Metrics & Alerts
 def metrics(actual, pred, capacity_kw):
-    """Computes forecast error & accuracy strictly on active daylight generation hours
-    (where actual > 0 kW or forecast > 0 kW), excluding zero nighttime hours."""
+    """Computes forecast error & accuracy strictly on active daylight hours
+    (where simulated PV > 0 kW or forecast > 0 kW), excluding zero nighttime hours.
+    - Accuracy (%) = max(0, 100 * (1 - sum(|sim - fc|) / max(sum(sim), sum(fc))))
+    - MAPE (%)     = mean(|sim - fc| / sim) * 100 computed ONLY on valid non-zero hours
+                     where simulated PV >= 5% of rated capacity (e.g. >= 50 kW for 1,000 kWp)."""
     a_s = pd.Series(actual, dtype=float)
     p_s = pd.Series(pred, dtype=float)
     valid = a_s.notna() & p_s.notna()
     a_s = a_s[valid]
     p_s = p_s[valid]
+    nan_out = {
+        "mae": float("nan"), "rmse": float("nan"), "r2": float("nan"),
+        "mape": float("nan"), "accuracy": float("nan"),
+        "daylight_hours": 0, "mape_valid_hours": 0,
+        "mape_threshold_kw": round(0.05 * float(capacity_kw), 1),
+    }
     if len(a_s) == 0:
-        return {"mae": float("nan"), "rmse": float("nan"), "r2": float("nan"), "mape": float("nan"), "accuracy": float("nan")}
+        return nan_out
     daylight = (a_s > 0.0) | (p_s > 0.0)
     a_s = a_s[daylight]
     p_s = p_s[daylight]
     if len(a_s) == 0:
-        return {"mae": 0.0, "rmse": 0.0, "r2": 1.0, "mape": 0.0, "accuracy": 100.0}
+        return nan_out
     err = a_s - p_s
     denom = max(float(a_s.sum()), float(p_s.sum()))
     if denom == 0.0:
-        return {"mae": 0.0, "rmse": 0.0, "r2": 1.0, "mape": 0.0, "accuracy": 100.0}
-    mask = a_s >= 0.05 * capacity_kw
+        return nan_out
+    mape_thr = 0.05 * float(capacity_kw)
+    mask = a_s >= mape_thr
     ss_tot = ((a_s - a_s.mean()) ** 2).sum()
-    mape_val = float((err[mask].abs() / a_s[mask]).mean() * 100) if mask.any() else float((err.abs().sum() / denom) * 100)
+    mape_val = float((err[mask].abs() / a_s[mask]).mean() * 100.0) if mask.any() else float("nan")
     return {
         "mae": float(err.abs().mean()),
         "rmse": float(np.sqrt((err ** 2).mean())),
-        "r2": float(1 - (err ** 2).sum() / ss_tot) if ss_tot > 0 else 1.0,
+        "r2": float(1 - (err ** 2).sum() / ss_tot) if ss_tot > 0 else float("nan"),
         "mape": mape_val,
         "accuracy": float(max(0.0, 100.0 * (1.0 - float(err.abs().sum()) / denom))),
+        "daylight_hours": int(len(a_s)),
+        "mape_valid_hours": int(mask.sum()),
+        "mape_threshold_kw": round(mape_thr, 1),
     }
 
 
@@ -1285,11 +1384,54 @@ def format_maint_window(m_info):
     return f"{s_h:02d}:{s_m:02d}–{e_h:02d}:{e_m:02d}"
 
 
-def add_maintenance_date(target_date, note="Scheduled preventive maintenance & panel inspection",
-                         all_day=True, start_hour=0, start_minute=0, end_hour=23, end_minute=59):
+MAINT_TYPE_CLEANING = "panel_cleaning"
+MAINT_TYPE_GENERAL = "general_maintenance"
+
+
+def maint_type_of(m_info):
+    """Returns canonical maintenance type ('panel_cleaning' or 'general_maintenance').
+    For legacy records without explicit `maint_type`, only treats as panel cleaning if the note explicitly mentions cleaning."""
+    if not m_info:
+        return MAINT_TYPE_GENERAL
+    mt = m_info.get("maint_type")
+    if mt in (MAINT_TYPE_CLEANING, MAINT_TYPE_GENERAL):
+        return mt
+    note = str(m_info.get("note", "")).lower()
+    return MAINT_TYPE_CLEANING if ("clean" in note or "wash" in note) else MAINT_TYPE_GENERAL
+
+
+def maint_type_label(m_info):
+    return "Panel Cleaning" if maint_type_of(m_info) == MAINT_TYPE_CLEANING else "General Maintenance"
+
+
+def can_complete_maintenance(m_info, now_local=None):
+    """Prevents confirming completion of a future scheduled maintenance before its scheduled date/time.
+    Returns (allowed: bool, reason: str)."""
+    if not m_info:
+        return False, "Maintenance record not found."
+    if m_info.get("completed", False):
+        return False, "Already completed."
+    now_dt = _riyadh_now() if now_local is None else pd.Timestamp(now_local)
+    today_ts = now_dt.normalize()
+    m_ts = pd.Timestamp(m_info["date"]).normalize()
+    if m_ts > today_ts:
+        return False, f"Cannot confirm completion before scheduled date ({m_info['date']})."
+    if m_ts == today_ts and not m_info.get("all_day", True):
+        s_h = int(m_info.get("start_hour", 0))
+        s_m = int(m_info.get("start_minute", 0))
+        if (now_dt.hour, now_dt.minute) < (s_h, s_m):
+            return False, f"Cannot confirm completion before scheduled window starts ({s_h:02d}:{s_m:02d})."
+    return True, ""
+
+
+def add_maintenance_date(target_date, note="Scheduled maintenance",
+                         all_day=True, start_hour=0, start_minute=0, end_hour=23, end_minute=59,
+                         maint_type=MAINT_TYPE_CLEANING):
     d_str = pd.Timestamp(target_date).strftime("%Y-%m-%d")
     sched = load_maintenance()
-    note_clean = (note or "").strip() or "Scheduled preventive maintenance & panel inspection"
+    m_type = maint_type if maint_type in (MAINT_TYPE_CLEANING, MAINT_TYPE_GENERAL) else MAINT_TYPE_GENERAL
+    default_note = "Scheduled panel cleaning" if m_type == MAINT_TYPE_CLEANING else "Scheduled general maintenance & system inspection"
+    note_clean = (note or "").strip() or default_note
     if all_day:
         s_h, s_m, e_h, e_m = 0, 0, 23, 59
     else:
@@ -1299,6 +1441,7 @@ def add_maintenance_date(target_date, note="Scheduled preventive maintenance & p
             s_h, s_m, e_h, e_m = e_h, e_m, s_h, s_m
     sched[d_str] = {
         "date": d_str,
+        "maint_type": m_type,
         "note": note_clean,
         "all_day": bool(all_day),
         "start_hour": s_h,
@@ -1315,18 +1458,32 @@ def add_maintenance_date(target_date, note="Scheduled preventive maintenance & p
 
 
 def complete_maintenance_date(target_date):
-    """Marks a scheduled maintenance entry as Completed (for any duration or date, even if finished early),
-    bringing the PV system back online and resetting accumulated dust soiling to 0.0% (100.0% panel cleanliness)."""
+    """Marks a scheduled maintenance entry as Completed ONLY if its scheduled date/time has arrived.
+    Resets estimated soiling loss ONLY when `maint_type == 'panel_cleaning'` (General Maintenance does NOT reset soiling).
+    Returns (ok: bool, message: str, sched: dict)."""
     d_str = pd.Timestamp(target_date).strftime("%Y-%m-%d")
-    today_str = _riyadh_now().strftime("%Y-%m-%d")
+    now_dt = _riyadh_now()
+    today_str = now_dt.strftime("%Y-%m-%d")
     sched = load_maintenance()
-    if d_str in sched:
-        sched[d_str]["completed"] = True
-        sched[d_str]["completed_at"] = datetime.now().isoformat(timespec="seconds")
-        sched[d_str]["completed_on"] = today_str
-        sched[d_str]["cleaned_until"] = max(d_str, today_str)
-        save_maintenance(sched)
-    return sched
+    if d_str not in sched:
+        return False, "Maintenance entry not found.", sched
+    m_info = sched[d_str]
+    allowed, reason = can_complete_maintenance(m_info, now_local=now_dt)
+    if not allowed:
+        return False, reason, sched
+    m_type = maint_type_of(m_info)
+    m_info["maint_type"] = m_type
+    m_info["completed"] = True
+    m_info["completed_at"] = now_dt.isoformat(timespec="seconds")
+    m_info["completed_on"] = today_str
+    if m_type == MAINT_TYPE_CLEANING:
+        m_info["cleaned_until"] = min(today_str, d_str) if d_str <= today_str else today_str
+        msg = f"Panel cleaning on {d_str} confirmed. Estimated soiling loss reset to 0.0%."
+    else:
+        m_info["cleaned_until"] = None
+        msg = f"General maintenance on {d_str} confirmed. Estimated soiling loss unchanged (no panel cleaning performed)."
+    save_maintenance(sched)
+    return True, msg, sched
 
 
 def remove_maintenance_date(target_date):
@@ -1338,9 +1495,88 @@ def remove_maintenance_date(target_date):
     return sched
 
 
+def estimate_window_energy_loss(pred_series, all_day=True, start_hour=0, start_minute=0, end_hour=23, end_minute=59):
+    """Returns estimated PV energy loss (kWh) and % of daily energy for a candidate maintenance window."""
+    if pred_series is None or len(pred_series) == 0:
+        return 0.0, 0.0
+    total_kwh = float(np.nansum(pred_series.values))
+    if all_day:
+        return round(total_kwh, 2), (100.0 if total_kwh > 0 else 0.0)
+    info = {"all_day": False, "start_hour": start_hour, "start_minute": start_minute,
+            "end_hour": end_hour, "end_minute": end_minute}
+    lost = 0.0
+    for i, val in enumerate(pred_series.values):
+        idx_item = pred_series.index[i]
+        hr = int(idx_item.hour) if hasattr(idx_item, "hour") else i
+        if np.isfinite(val):
+            lost += float(val) * (1.0 - _maint_online_fraction(info, hr))
+    pct = (lost / total_kwh * 100.0) if total_kwh > 0 else 0.0
+    return round(lost, 2), round(pct, 1)
+
+
+def suggest_optimal_maintenance_windows(pred_series):
+    """Suggests maintenance time windows that minimize solar energy production loss based on the hourly forecast.
+    Returns dict with:
+      - off_peak_window: zero-generation evening/early-morning window (0.0 kWh loss)
+      - daylight_window: lowest-loss 2-hour daylight window (start_hour, end_hour, loss_kwh, loss_pct)
+      - peak_avoid_window: peak production period to avoid (start_hour, end_hour, loss_kwh)"""
+    if pred_series is None or len(pred_series) != 24:
+        return None
+    vals = np.asarray(pred_series.values, dtype=float)
+    total_kwh = float(np.nansum(vals))
+    daylight_hrs = [h for h in range(24) if vals[h] > 5.0]
+    if not daylight_hrs:
+        return {
+            "off_peak_label": "00:00–23:59 (0.0 kWh loss)",
+            "off_peak_start": 0, "off_peak_end": 23, "off_peak_loss_kwh": 0.0,
+            "daylight_label": "Any 2-hour window (0.0 kWh loss)",
+            "daylight_start": 6, "daylight_end": 8, "daylight_loss_kwh": 0.0, "daylight_loss_pct": 0.0,
+            "peak_label": "None", "peak_loss_kwh": 0.0, "total_kwh": 0.0,
+        }
+    first_sun, last_sun = min(daylight_hrs), max(daylight_hrs)
+    # Off-peak zero-loss window (evening after sunset or pre-sunrise)
+    ev_start = min(23, last_sun + 1)
+    mr_end = max(1, first_sun)
+    off_peak_label = f"{ev_start:02d}:00–23:59 or 00:00–{mr_end:02d}:00"
+
+    # Best 2-hour daylight window (for tasks requiring natural daylight)
+    best_s, best_loss = first_sun, float("inf")
+    for s in range(first_sun, max(first_sun + 1, last_sun)):
+        if s + 2 <= 24:
+            w_loss = float(vals[s] + vals[s + 1])
+            if w_loss < best_loss:
+                best_loss = w_loss
+                best_s = s
+    best_pct = (best_loss / total_kwh * 100.0) if total_kwh > 0 else 0.0
+
+    # Peak window to avoid
+    pw = peak_window(pred_series)
+    if pw:
+        p_s, p_e = pw
+        p_loss = float(np.sum(vals[p_s:min(24, p_e)]))
+        peak_label = f"{p_s:02d}:00–{p_e:02d}:00"
+    else:
+        p_loss, peak_label = 0.0, "—"
+
+    return {
+        "off_peak_label": off_peak_label,
+        "off_peak_start": ev_start,
+        "off_peak_end": 23,
+        "off_peak_loss_kwh": 0.0,
+        "daylight_label": f"{best_s:02d}:00–{best_s + 2:02d}:00",
+        "daylight_start": best_s,
+        "daylight_end": best_s + 2,
+        "daylight_loss_kwh": round(best_loss, 1),
+        "daylight_loss_pct": round(best_pct, 1),
+        "peak_label": peak_label,
+        "peak_loss_kwh": round(p_loss, 1),
+        "total_kwh": round(total_kwh, 1),
+    }
+
+
 def _daily_dust_loss_increment(mean_aod):
-    """Daily panel surface soiling loss (%) added by one uncleaned day with daily mean AOD `mean_aod`,
-    calibrated to empirical PV soiling rates in central Saudi Arabia (K·A·CARE / Riyadh studies)."""
+    """Estimated daily surface soiling loss increment (%) modeled from atmospheric AOD (indirect airborne proxy,
+    NOT a direct measurement of dust deposited on panels), calibrated to central Saudi Arabia literature."""
     aod = float(mean_aod) if pd.notna(mean_aod) else 0.35
     if aod >= 2.50:
         return 7.0    # Severe sand/dust storm -> direct heavy deposition
@@ -1356,9 +1592,10 @@ def _daily_dust_loss_increment(mean_aod):
 
 
 def compute_soiling_state(target_date=None):
-    """Computes cumulative dust accumulation on PV panels and resulting panel cleanliness (%)
-    leading up to `target_date` (defaults to tomorrow for Day-Ahead operation).
-    Completing maintenance resets accumulated dust to 0.0% (100.0% Clean)."""
+    """Estimates cumulative panel soiling loss (%) and Estimated Panel Cleanliness (%)
+    leading up to `target_date` using atmospheric AOD as an indirect proxy.
+    Resets estimated soiling ONLY upon confirmed completion of a Panel Cleaning operation
+    (or natural rain washing >= 1.5 mm). General Maintenance does NOT reset estimated soiling."""
     now_r = _riyadh_now()
     today_ts = now_r.normalize()
     eval_ts = (today_ts + pd.Timedelta(days=1)) if target_date is None else pd.Timestamp(target_date).normalize()
@@ -1367,17 +1604,19 @@ def compute_soiling_state(target_date=None):
     sched = load_maintenance()
     last_clean_ts = None
     for m_str, m_info in sched.items():
+        if not m_info.get("completed", False):
+            continue
+        if maint_type_of(m_info) != MAINT_TYPE_CLEANING:
+            continue
         m_ts = pd.Timestamp(m_str).normalize()
-        if m_info.get("completed", False):
-            c_str = m_info.get("cleaned_until") or m_str
-            c_ts = pd.Timestamp(c_str).normalize()
-            comp_on_str = m_info.get("completed_on") or c_str
-            comp_on_ts = pd.Timestamp(comp_on_str).normalize()
-            # Even if scheduled for a future date, completing it early cleans panels as of today/cutoff_ts
-            if comp_on_ts <= max(eval_ts, today_ts) or m_ts <= max(eval_ts, today_ts):
-                eff_ts = min(max(c_ts, comp_on_ts), cutoff_ts)
-                if last_clean_ts is None or eff_ts > last_clean_ts:
-                    last_clean_ts = eff_ts
+        # Ignore any invalid future cleaning timestamp beyond today
+        if m_ts > today_ts:
+            continue
+        c_str = m_info.get("cleaned_until") or m_str
+        c_ts = min(pd.Timestamp(c_str).normalize(), today_ts)
+        if c_ts <= cutoff_ts:
+            if last_clean_ts is None or c_ts > last_clean_ts:
+                last_clean_ts = c_ts
 
     log = _load_forecast_log().get("entries", {})
     loss_pct = 0.0
@@ -1411,15 +1650,15 @@ def compute_soiling_state(target_date=None):
     cleanliness_pct = round(100.0 - loss_pct, 1)
 
     if loss_pct >= 15.0:
-        level = "Heavy Dust Accumulation"
+        level = "High Estimated Soiling"
         severity = "Warning"
         color = "red"
     elif loss_pct >= 5.0:
-        level = "Moderate Dust Accumulation"
+        level = "Moderate Estimated Soiling"
         severity = "Warning"
         color = "orange"
     else:
-        level = "Clean Panels"
+        level = "Low Estimated Soiling"
         severity = "Normal"
         color = "green"
 
@@ -1502,8 +1741,8 @@ def rain_summary(rain_df):
 
 
 def build_alerts(daily, dust_threshold):
-    """Rule-based alerts per day, including scheduled PV system maintenance, cumulative dust soiling,
-    sudden-cloud intermittency, and rain."""
+    """Rule-based operational alerts per day: scheduled maintenance, estimated soiling accumulation,
+    elevated atmospheric AOD, heat derating, possible underperformance/deviation, variable cloud cover, and precipitation."""
     sched = load_maintenance()
     rows = []
     for d, r in daily.iterrows():
@@ -1511,54 +1750,55 @@ def build_alerts(daily, dust_threshold):
         if d_str in sched:
             m_info = sched[d_str]
             if not m_info.get("completed", False):
-                note = m_info.get("note", "Scheduled preventive maintenance & panel inspection")
+                m_lbl = maint_type_label(m_info)
+                note = m_info.get("note", f"Scheduled {m_lbl.lower()}")
                 all_day = m_info.get("all_day", True)
                 win_s = format_maint_window(m_info)
                 window_str = "Full Day (24h · 00:00–23:59)" if all_day else f"Window {win_s}"
-                impact_str = "PV system completely offline (0.0 kW expected)" if all_day else f"PV system curtailed during {win_s}"
-                rows.append((d, f"Scheduled Maintenance ({window_str})", "Warning",
-                             f"{note} · Planned maintenance on {d_str} — {impact_str}"))
+                impact_str = "PV system completely offline (0.0 kW expected)" if all_day else f"PV output curtailed during {win_s}"
+                rows.append((d, f"Scheduled {m_lbl} ({window_str})", "Warning",
+                             f"{note} · Planned on {d_str} — {impact_str}. Recommended action: Adjust expected available output."))
         soiling = compute_soiling_state(d)
         if soiling["loss_pct"] >= 5.0:
             s_type = (
-                f"Heavy dust accumulation (Cleanliness {soiling['cleanliness_pct']:.1f}%)"
+                f"High Estimated Soiling (Est. Cleanliness {soiling['cleanliness_pct']:.1f}%)"
                 if soiling["loss_pct"] >= 15.0
-                else f"Moderate dust accumulation (Cleanliness {soiling['cleanliness_pct']:.1f}%)"
+                else f"Estimated Dust Accumulation (Est. Cleanliness {soiling['cleanliness_pct']:.1f}%)"
             )
             rows.append((
                 d,
                 s_type,
                 "Warning",
-                f"Accumulated panel dust reduces output by -{soiling['loss_pct']:.1f}% "
-                f"(panel cleanliness {soiling['cleanliness_pct']:.1f}%, {soiling['days_since_clean']}d since last cleaning on {soiling['last_cleaned']}) · "
-                f"Schedule maintenance & click Complete to clean panels",
+                f"Estimated soiling loss: -{soiling['loss_pct']:.1f}% "
+                f"(Estimated Panel Cleanliness {soiling['cleanliness_pct']:.1f}%, {soiling['days_since_clean']}d since last cleaning on {soiling['last_cleaned']}; "
+                f"modeled from atmospheric AOD proxy, not directly measured). Recommended action: Consider inspecting or cleaning panels.",
             ))
         if pd.notna(r.get("Mean Dust")) and r["Mean Dust"] >= dust_threshold:
-            rows.append((d, "High atmospheric dust", "Warning",
-                         f"Mean AOD {r['Mean Dust']:.2f} (≥ {dust_threshold:.2f}) · airborne dust & additional surface soiling risk"))
+            rows.append((d, "Elevated Atmospheric AOD", "Warning",
+                         f"Mean atmospheric AOD (550 nm) = {r['Mean Dust']:.2f} (≥ {dust_threshold:.2f}) · airborne aerosol/dust indicator (not direct panel dust measurement). Recommended action: Monitor irradiance attenuation and future soiling risk."))
         if pd.notna(r.get("Max Temp")) and r["Max Temp"] >= HEAT_ALERT_C:
-            rows.append((d, "Heat derating", "Info",
-                         f"Max air temperature {r['Max Temp']:.2f} °C · output reduced by high cell temperature"))
+            rows.append((d, "High Temperature", "Info",
+                         f"Max air temperature {r['Max Temp']:.2f} °C · potential PV cell thermal efficiency derating. Recommended action: Monitor potential efficiency drop."))
         if pd.notna(r.get("Deviation %")) and abs(r["Deviation %"]) >= DEVIATION_ALERT_PCT:
-            rows.append((d, "Forecast deviation", "Warning",
-                         f"Forecast {r['Forecast kW']:.2f} kW vs actual {r['Reference kW']:.2f} kW ({r['Deviation %']:+.2f} %)"))
+            rows.append((d, "Possible Underperformance / Deviation", "Warning",
+                         f"Forecast {r['Forecast kW']:.2f} kW vs Simulated PV {r['Reference kW']:.2f} kW ({r['Deviation %']:+.2f} %). Recommended action: Inspect PV system or verify weather error in Verification."))
         if pd.notna(r.get("Rain Prob %")) and r["Rain Prob %"] >= RAIN_PROB_ALERT_PCT:
             mm = float(r.get("Rain mm") or 0.0)
             win = r.get("Rain Window") if isinstance(r.get("Rain Window"), str) and r.get("Rain Window") else "scattered"
             sev = "Warning" if (mm >= RAIN_HEAVY_MM or r["Rain Prob %"] >= 70) else "Info"
-            rows.append((d, f"Rain expected ({win})", sev,
-                         f"Rain probability up to {r['Rain Prob %']:.0f} % · {mm:.1f} mm forecast · "
-                         f"PV output drops under rain clouds during these hours; rain also naturally washes dust off the panels"))
+            rows.append((d, f"Precipitation Expected ({win})", sev,
+                         f"Precipitation probability up to {r['Rain Prob %']:.0f} % · {mm:.1f} mm forecast · "
+                         f"PV output may drop under rain clouds; rainfall >= 1.5 mm may also naturally wash panels."))
         if pd.notna(r.get("Clear-sky index")) and r["Clear-sky index"] < CLOUDY_KT:
-            rows.append((d, "Cloudy day", "Warning",
-                         f"Clear-sky index {r['Clear-sky index']:.2f} · heavy cloud cover & reduced day-ahead certainty"))
+            rows.append((d, "Heavy Cloud Cover", "Warning",
+                         f"Clear-sky index {r['Clear-sky index']:.2f} · reduced solar production expected. Recommended action: Monitor power production fluctuations."))
         elif (
             (pd.notna(r.get("Cloud Swing")) and r["Cloud Swing"] >= 40.0)
             or (pd.notna(r.get("Clear-sky index")) and r["Clear-sky index"] < 0.80)
         ):
             swing_txt = f" (daytime cloud swing {r['Cloud Swing']:.0f}%)" if pd.notna(r.get("Cloud Swing")) else ""
-            rows.append((d, "Intermittent clouds", "Info",
-                         f"Variable sky clarity{swing_txt} · passing clouds may cause sudden short-term PV power drops (ramping)"))
+            rows.append((d, "Variable Cloud Cover", "Info",
+                         f"Variable sky clarity{swing_txt} · passing clouds may cause short-term PV power fluctuations. Recommended action: Monitor power production changes."))
     return pd.DataFrame(rows, columns=["Date", "Type", "Severity", "Details"])
 
 
@@ -1626,7 +1866,8 @@ def _clean_pdf_text(text):
     )
 
 
-def make_pdf(date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs=None, include_details=True):
+def make_pdf(date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs=None,
+             include_details=True, weather_corrected=None, daily_summary=None, is_preliminary=False):
     """A4 PDF report with an optional detailed comparison or weather forecast page."""
     import matplotlib as mpl
     try:
@@ -1635,10 +1876,15 @@ def make_pdf(date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs
     except Exception:
         pass
     with mpl.rc_context(PDF_RC):
-        return _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs, include_details)
+        return _make_pdf_impl(
+            date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs,
+            include_details, weather_corrected=weather_corrected,
+            daily_summary=daily_summary, is_preliminary=is_preliminary,
+        )
 
 
-def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs=None, include_details=True):
+def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_inputs=None,
+                   include_details=True, weather_corrected=None, daily_summary=None, is_preliminary=False):
     """Production-quality PDF report matching the SolarForecast modern UI aesthetic.
     Features elegant card containers, responsive auto-wrapping typography, and clean table layout."""
     import textwrap
@@ -1687,12 +1933,12 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     tz_label = f"{STATION.get('city', 'Local')} local time ({tz_clean})"
     cap = get_station_capacity()
 
-    fig.text(0.055, 0.945, "SolarForecast - Day-Ahead Generation Report", fontsize=16, fontweight="bold", color=navy, zorder=3)
-    fig.text(0.055, 0.919, f"{city_name} · {pd.Timestamp(date):%A, %d %B %Y} · {tz_label} · Plant Capacity: {cap:,.0f} kWp",
-             fontsize=9.5, color=text_muted, zorder=3)
+    fig.text(0.055, 0.945, "SolarForecast - Day-Ahead Generation & Verification Report", fontsize=15.5, fontweight="bold", color=navy, zorder=3)
+    fig.text(0.055, 0.919, f"{city_name} · {pd.Timestamp(date):%A, %d %B %Y} · {tz_label} · Virtual Plant: {cap:,.0f} kWp (Simulated PV Production)",
+             fontsize=9.0, color=text_muted, zorder=3)
 
     tag_box = patches.FancyBboxPatch(
-        (0.81, 0.919), 0.135, 0.045,
+        (0.775, 0.919), 0.17, 0.045,
         boxstyle="round,pad=0.005,rounding_size=0.015",
         facecolor="#EBF3FC",
         edgecolor=border,
@@ -1702,8 +1948,11 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
         figure=fig
     )
     fig.patches.append(tag_box)
-    tag_text = "VERIFIED" if actual is not None else "24H FORECAST"
-    fig.text(0.8775, 0.941, tag_text, fontsize=8.5, fontweight="bold", color=blue, ha="center", va="center", zorder=3)
+    if actual is not None and actual.notna().any():
+        tag_text = "PRELIMINARY VERIF." if is_preliminary else "FINAL VERIFICATION"
+    else:
+        tag_text = "DAY-AHEAD FORECAST"
+    fig.text(0.86, 0.941, tag_text, fontsize=8.2, fontweight="bold", color=blue, ha="center", va="center", zorder=3)
 
     # 2. KPI Cards Row (6 Cards)
     full_kpis = dict(kpis)
@@ -1711,11 +1960,11 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
         m_info = load_maintenance().get(pd.Timestamp(date).strftime("%Y-%m-%d"))
         op = operational_decision(float(pred.sum()), maint_info=m_info)
         full_kpis["Operational Decision"] = op["badge"]
-    if "Panel Cleanliness" not in full_kpis:
+    if "Estimated Panel Cleanliness" not in full_kpis:
         soiling = compute_soiling_state(date)
-        full_kpis["Panel Cleanliness"] = f"{soiling['cleanliness_pct']:.1f}% (-{soiling['loss_pct']:.1f}% dust)"
+        full_kpis["Estimated Panel Cleanliness"] = f"{soiling['cleanliness_pct']:.1f}% (-{soiling['loss_pct']:.1f}% est. soiling)"
 
-    order_keys = ["Peak Hour", "Peak Power", "Daily Energy", "State", "Operational Decision", "Panel Cleanliness"]
+    order_keys = ["Peak Production Period", "Peak Power", "Daily Energy", "State", "Operational Decision", "Estimated Panel Cleanliness"]
     kpi_items = []
     for k in order_keys:
         if k in full_kpis:
@@ -1751,11 +2000,11 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
 
         top_accent = card_accents[idx % len(card_accents)]
         val_l = val.lower()
-        if "warning" in val_l or "alert" in val_l or "shortfall" in val_l or "issue" in val_l or "fault" in val_l:
+        if "warning" in val_l or "alert" in val_l or "shortfall" in val_l or "underperformance" in val_l:
             top_accent = red
-        elif "curtail" in val_l or "maintenance" in val_l or "sub-optimal" in val_l:
+        elif "curtail" in val_l or "maintenance" in val_l or "pending" in val_l:
             top_accent = orange
-        elif "optimal" in val_l or "healthy" in val_l or "dispatch" in val_l or "normal" in val_l:
+        elif "optimal" in val_l or "normal" in val_l or "solar" in val_l:
             top_accent = green
 
         accent_strip = patches.Rectangle(
@@ -1768,17 +2017,21 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
         )
         fig.patches.append(accent_strip)
 
-        clean_lbl = label.upper().replace("OPERATIONAL DECISION", "DISPATCH DECISION").replace("PANEL CLEANLINESS", "CLEANLINESS")
-        fig.text(cx + 0.007, card_y + card_h - 0.018, clean_lbl, fontsize=7.6, fontweight="bold", color=text_muted, zorder=3)
+        clean_lbl = (
+            label.upper()
+            .replace("PEAK PRODUCTION PERIOD", "PEAK PERIOD")
+            .replace("ESTIMATED PANEL CLEANLINESS", "EST. CLEANLINESS")
+        )
+        fig.text(cx + 0.007, card_y + card_h - 0.018, clean_lbl, fontsize=7.5, fontweight="bold", color=text_muted, zorder=3)
 
         wrapped_val = "\n".join(textwrap.wrap(val, width=17)) if len(val) > 16 else val
         val_lines = wrapped_val.count("\n") + 1
 
         if val_lines > 1:
-            val_fontsize = 9.2
+            val_fontsize = 9.0
             val_y = card_y + 0.034
         else:
-            val_fontsize = 12.0 if len(val) > 11 else 13.5
+            val_fontsize = 11.8 if len(val) > 11 else 13.2
             val_y = card_y + 0.026
 
         fig.text(cx + 0.007, val_y, wrapped_val, fontsize=val_fontsize, fontweight="bold", color=navy, va="center", zorder=3)
@@ -1796,17 +2049,16 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     )
     fig.patches.append(chart_box)
 
-    fig.text(0.055, 0.764, "Hourly Power Generation Profile (24-Hour Horizon)", fontsize=12, fontweight="bold", color=navy, zorder=3)
+    fig.text(0.055, 0.764, "Hourly Power Generation Profile (Day-Ahead 00:00–23:00)", fontsize=12, fontweight="bold", color=navy, zorder=3)
 
     ax = fig.add_axes([0.08, 0.382, 0.86, 0.36], zorder=5)
     ax.set_facecolor("#FCFDFF")
 
     hrs_idx = Xday.index.hour
-    bars = ax.bar(hrs_idx, pred.values, width=0.66, color=blue, alpha=0.92, edgecolor="white", linewidth=0.8,
-                  label="Day-Ahead Forecast (kW)", zorder=3)
+    ax.bar(hrs_idx, pred.values, width=0.66, color=blue, alpha=0.92, edgecolor="white", linewidth=0.8,
+           label="Day-Ahead Forecast (kW)", zorder=3)
     peak_val = float(np.nanmax(pred.values)) if len(pred) else 0.0
     if len(pred) and peak_val > 0:
-        peak_idx = int(np.nanargmax(pred.values))
         ax.text(0.985, 0.96, f"Peak {peak_val:,.0f} kW", transform=ax.transAxes,
                 ha="right", va="top", fontsize=8.5, fontweight="bold", color=navy,
                 bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": border, "alpha": 0.95},
@@ -1815,18 +2067,23 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     if clear is not None:
         ax.plot(hrs_idx, clear.values, color=orange, lw=1.6, ls=(0, (4, 3)), alpha=0.9,
                 label="Clear-Sky Baseline (kW)", zorder=4)
-    if actual is not None:
+    if weather_corrected is not None and weather_corrected.notna().any():
+        ax.plot(hrs_idx, weather_corrected.values, color=green, lw=1.9, ls="-.", alpha=0.95,
+                label="Weather-Corrected Forecast (kW)", zorder=4.5)
+    if actual is not None and actual.notna().any():
         ax.plot(hrs_idx, actual.values, color="#111827", lw=2.2, marker="o", markersize=4, markerfacecolor="white",
-                markeredgewidth=1.4, label="Actual Generation (kW)", zorder=5)
+                markeredgewidth=1.4, label="Simulated PV Production (kW)", zorder=5)
 
     ax.set_xlim(-0.6, 23.6)
     ax.set_xticks(range(24))
-    ax.set_xticklabels([f"{h:02d}:00" for h in range(24)], fontsize=8.6, color=text_dark)
-    ax.set_xlabel(f"Hour of day - {pd.Timestamp(date):%a %d %b %Y} ({tz_label})", fontsize=9.5, color=text_muted, labelpad=5)
+    ax.set_xticklabels([f"{h:02d}:00" for h in range(24)], fontsize=8.6, color=navy)
+    ax.set_xlabel(f"Hour of day - {pd.Timestamp(date):%a %d %b %Y} ({tz_label})", fontsize=9.8, fontweight="bold", color=navy, labelpad=5)
     ax.set_ylabel("Power Output (kW)", fontsize=10.5, fontweight="bold", color=navy)
     top_candidates = [peak_val]
     if clear is not None:
         top_candidates.append(float(np.nanmax(clear.values)))
+    if weather_corrected is not None and weather_corrected.notna().any():
+        top_candidates.append(float(np.nanmax(weather_corrected.values)))
     if actual is not None and actual.notna().any():
         top_candidates.append(float(np.nanmax(actual.values)))
     ax.set_ylim(0, max(max(top_candidates) * 1.15, 1.0))
@@ -1838,9 +2095,9 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     for spine in ["left", "bottom"]:
         ax.spines[spine].set_color(border)
 
-    ax.tick_params(colors=text_dark, labelsize=9, length=0, pad=5)
+    ax.tick_params(colors=navy, labelsize=9, length=0, pad=5)
     ax.set_axisbelow(True)
-    ax.legend(loc="upper left", frameon=True, facecolor="#FFFFFF", edgecolor=border, fontsize=9, ncol=3)
+    ax.legend(loc="upper left", frameon=True, facecolor="#FFFFFF", edgecolor=border, fontsize=8.5, ncol=2)
 
     # 4. Hourly Data Table Card
     tbl_box = patches.FancyBboxPatch(
@@ -1861,15 +2118,21 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     temps = Xday["Temperature"].values[day_mask] if "Temperature" in Xday.columns else np.zeros(day_mask.sum())
     clouds = Xday["Cloud Cover"].values[day_mask] if "Cloud Cover" in Xday.columns else np.zeros(day_mask.sum())
     irrs = Xday["Irradiance"].values[day_mask] if "Irradiance" in Xday.columns else np.zeros(day_mask.sum())
+    has_sim = actual is not None and actual.notna().any()
+    has_wc = weather_corrected is not None and weather_corrected.notna().any()
 
-    if include_details and actual is not None:
+    if include_details and has_sim:
         cell_data = [
             ["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]],
-            ["Actual (kW)"] + [f"{a:.1f}" if np.isfinite(a) else "-" for a in actual.values[day_mask]],
+        ]
+        if has_wc:
+            cell_data.append(["Weather-Corr. (kW)"] + [f"{w:.1f}" if np.isfinite(w) else "N/A" for w in weather_corrected.values[day_mask]])
+        cell_data.extend([
+            ["Simulated PV (kW)"] + [f"{a:.1f}" if np.isfinite(a) else "N/A" for a in actual.values[day_mask]],
             ["Irradiance (W/m²)"] + [f"{i:.0f}" for i in irrs],
             ["Temp (°C)"] + [f"{t:.1f}" for t in temps],
             ["Cloud (%)"] + [f"{c:.0f}" for c in clouds],
-        ]
+        ])
     elif include_details:
         cell_data = [
             ["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]],
@@ -1877,11 +2140,13 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
             ["Temp (°C)"] + [f"{t:.1f}" for t in temps],
             ["Cloud (%)"] + [f"{c:.0f}" for c in clouds],
         ]
-    elif actual is not None:
+    elif has_sim:
         cell_data = [
             ["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]],
-            ["Actual (kW)"] + [f"{a:.1f}" if np.isfinite(a) else "-" for a in actual.values[day_mask]],
         ]
+        if has_wc:
+            cell_data.append(["Weather-Corr. (kW)"] + [f"{w:.1f}" if np.isfinite(w) else "N/A" for w in weather_corrected.values[day_mask]])
+        cell_data.append(["Simulated PV (kW)"] + [f"{a:.1f}" if np.isfinite(a) else "N/A" for a in actual.values[day_mask]])
     else:
         cell_data = [["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]]]
 
@@ -1891,14 +2156,14 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     tax = fig.add_axes([0.05, 0.122, 0.90, 0.19], zorder=5)
     tax.axis("off")
 
-    col_w0 = 0.13
+    col_w0 = 0.15
     col_w_rest = (1.0 - col_w0) / (n_cols - 1)
     col_widths = [col_w0] + [col_w_rest] * (n_cols - 1)
 
     tb = tax.table(cellText=cell_data, colLabels=cols, colWidths=col_widths, loc="center", cellLoc="center")
     tb.auto_set_font_size(False)
-    tb.set_fontsize(8.8 if not include_details else 8.4)
-    tb.scale(1.0, 1.8 if not include_details else 1.38)
+    tb.set_fontsize(8.4 if len(cell_data) <= 4 else 7.8)
+    tb.scale(1.0, 1.55 if len(cell_data) <= 3 else (1.28 if len(cell_data) <= 5 else 1.15))
 
     for (row_idx, col_idx), cell in tb.get_celld().items():
         cell.set_edgecolor("#DCE6F5")
@@ -1907,7 +2172,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
             cell.set_facecolor(navy)
             cell.get_text().set_color("#FFFFFF")
             cell.get_text().set_fontweight("bold")
-            cell.get_text().set_fontsize(8.6)
+            cell.get_text().set_fontsize(8.4)
         else:
             bg = "#FFFFFF" if row_idx % 2 != 0 else "#F7FAFD"
             cell.set_facecolor(bg)
@@ -1919,7 +2184,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
             else:
                 cell.get_text().set_color(text_dark)
 
-    # 5. Footer Metadata Card
+    # 5. Footer Metadata & Daily Summary Card
     footer_box = patches.FancyBboxPatch(
         (0.04, 0.015), 0.92, 0.090,
         boxstyle="square,pad=0",
@@ -1942,14 +2207,28 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     )
     fig.patches.append(footer_accent)
 
-    scen_wrapped = textwrap.wrap(scenario_note if scenario_note else "Baseline scenario", width=150)
+    footer_lines = []
+    if daily_summary:
+        footer_lines.append(
+            f"Daily Summary — Forecasted: {daily_summary.get('forecast_energy', 'N/A')} | "
+            f"Weather-Corrected: {daily_summary.get('wc_energy', 'Pending')} | "
+            f"Simulated PV: {daily_summary.get('sim_energy', 'Pending')} | "
+            f"Residual Diff: {daily_summary.get('residual_diff', 'Pending')}"
+        )
+        footer_lines.append(
+            f"Diagnosis: {daily_summary.get('diagnosis', 'N/A')} | "
+            f"Recommended Decision: {daily_summary.get('decision', 'N/A')} | "
+            f"Production Data Type: Simulated (pvlib virtual 1,000 kWp plant)"
+        )
+    if scenario_note:
+        footer_lines.extend(textwrap.wrap(scenario_note, width=155))
 
-    y_pos = 0.086
-    footer_title = "DAY CONDITIONS & FORECAST INPUTS" if include_details else "DAY CONDITIONS"
-    fig.text(0.052, y_pos, footer_title, fontsize=8.4, fontweight="bold", color=navy, zorder=3)
-    for l in scen_wrapped[:3]:
+    y_pos = 0.088
+    footer_title = "DAILY SUMMARY & REPORT NOTES" if daily_summary else ("DAY CONDITIONS & FORECAST INPUTS" if include_details else "DAY CONDITIONS")
+    fig.text(0.052, y_pos, footer_title, fontsize=8.3, fontweight="bold", color=navy, zorder=3)
+    for l in footer_lines[:3]:
         y_pos -= 0.019
-        fig.text(0.052, y_pos, l, fontsize=8.2, color=text_dark, zorder=3)
+        fig.text(0.052, y_pos, _clean_pdf_text(l), fontsize=8.0, color=text_dark, zorder=3)
 
     fig.text(0.95, 0.022, f"SolarForecast · Generated {pd.Timestamp.now():%Y-%m-%d %H:%M}",
              fontsize=7.6, color=text_muted, ha="right", style="italic", zorder=3)
@@ -1964,9 +2243,9 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
             def _fmt_cell(value, digits=1):
                 try:
                     value = float(value)
-                    return f"{value:.{digits}f}" if np.isfinite(value) else "-"
+                    return f"{value:.{digits}f}" if np.isfinite(value) else "N/A"
                 except (TypeError, ValueError):
-                    return "-"
+                    return "N/A"
 
             def _forecast_values(column):
                 if column not in Xday.columns:
@@ -1999,27 +2278,33 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                         cell.get_text().set_color(text_dark)
 
             if has_actual:
-                detail.text(0.045, 0.955, "Detailed Hourly Comparison", fontsize=17, fontweight="bold", color=navy)
+                title_ver = "Detailed Hourly Comparison (Preliminary Verification)" if is_preliminary else "Detailed Hourly Comparison (Final Verification)"
+                detail.text(0.045, 0.955, title_ver, fontsize=16, fontweight="bold", color=navy)
                 detail.text(0.045, 0.925,
-                            _clean_pdf_text(f"{city_name} | {pd.Timestamp(date):%A, %d %B %Y} | Forecast versus observed conditions"),
-                            fontsize=10, color=text_muted)
+                            _clean_pdf_text(f"{city_name} | {pd.Timestamp(date):%A, %d %B %Y} | Day-Ahead Forecast vs Weather-Corrected Forecast vs Simulated PV Production"),
+                            fontsize=9.5, color=text_muted)
                 compared = actual.notna()
                 compared_hours = int(compared.sum())
                 if compared_hours:
                     forecast_compared = float(pred[compared].sum())
                     actual_compared = float(actual[compared].sum())
+                    wc_str = ""
+                    if weather_corrected is not None and weather_corrected[compared].notna().any():
+                        wc_compared = float(weather_corrected[compared].sum())
+                        wc_str = f" | Weather-Corrected {wc_compared:,.1f} kWh | Residual {wc_compared - actual_compared:+,.1f} kWh"
                     detail.text(0.045, 0.895,
-                                _clean_pdf_text(f"Compared {compared_hours}/24 hours | Forecast {forecast_compared:,.1f} kWh | "
-                                                f"Actual reference {actual_compared:,.1f} kWh | Difference {forecast_compared - actual_compared:+,.1f} kWh"),
-                                fontsize=9.2, fontweight="bold", color=text_dark)
+                                _clean_pdf_text(f"Compared {compared_hours}/24 hours | Forecast {forecast_compared:,.1f} kWh{wc_str} | "
+                                                f"Simulated PV {actual_compared:,.1f} kWh (Virtual Plant)"),
+                                fontsize=9.0, fontweight="bold", color=text_dark)
 
                 power_rows = []
                 for hour in range(24):
                     fc_power = pred.iloc[hour]
+                    wc_power = weather_corrected.iloc[hour] if (weather_corrected is not None and hour < len(weather_corrected)) else np.nan
                     ac_power = actual.iloc[hour]
                     err = fc_power - ac_power if (np.isfinite(fc_power) and np.isfinite(ac_power)) else np.nan
                     power_rows.append([
-                        f"{hour:02d}:00", _fmt_cell(fc_power), _fmt_cell(ac_power),
+                        f"{hour:02d}:00", _fmt_cell(fc_power), _fmt_cell(wc_power), _fmt_cell(ac_power),
                         _fmt_cell(err),
                         _fmt_cell(_forecast_values("Irradiance")[hour], 0),
                         _fmt_cell(_actual_values("Irradiance")[hour], 0),
@@ -2043,22 +2328,22 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                         _fmt_cell(_actual_values("Rain mm")[hour]),
                     ])
 
-                detail.text(0.045, 0.86, "Power, Irradiance & Temperature", fontsize=10, fontweight="bold", color=navy)
+                detail.text(0.045, 0.86, "Power (Forecast, Weather-Corrected & Simulated PV), Irradiance & Temperature", fontsize=9.8, fontweight="bold", color=navy)
                 _draw_table(detail.add_axes([0.04, 0.465, 0.92, 0.37]),
-                            ["Hour", "Forecast kW", "Actual kW", "Error kW", "FC Irrad.", "Act. Irrad.",
-                             "FC Temp (C)", "Act. Temp (C)", "FC Cloud %", "Act. Cloud %"], power_rows, 7.6)
-                detail.text(0.045, 0.43, "Humidity, Wind, Dust & Rain", fontsize=10, fontweight="bold", color=navy)
+                            ["Hour", "Forecast kW", "Weather-Corr kW", "Sim. PV kW", "Error kW", "FC Irrad.", "Obs. Irrad.",
+                             "FC Temp (C)", "Obs. Temp (C)", "FC Cloud %", "Obs. Cloud %"], power_rows, 7.2)
+                detail.text(0.045, 0.43, "Humidity, Wind (2 m), Atmospheric AOD & Precipitation", fontsize=9.8, fontweight="bold", color=navy)
                 _draw_table(detail.add_axes([0.04, 0.025, 0.92, 0.37]),
-                            ["Hour", "FC Hum. %", "Act. Hum. %", "FC Wind m/s", "Act. Wind m/s",
-                             "FC Dust AOD", "Act. Dust AOD", "Rain Prob. %", "Actual Rain mm"], env_rows, 7.8)
+                            ["Hour", "FC Hum. %", "Obs. Hum. %", "FC Wind m/s", "Obs. Wind m/s",
+                             "FC AOD", "Obs. AOD", "Precip. Prob. %", "Obs. Precip. mm"], env_rows, 7.8)
             else:
                 detail.text(0.045, 0.955, "Day-Ahead Detailed Weather & Generation Forecast", fontsize=17, fontweight="bold", color=navy)
                 detail.text(0.045, 0.925,
-                            _clean_pdf_text(f"{city_name} | {pd.Timestamp(date):%A, %d %B %Y} | Complete hourly forecast profile (Actual observations pending)"),
+                            _clean_pdf_text(f"{city_name} | {pd.Timestamp(date):%A, %d %B %Y} | Complete hourly forecast profile (Verification Pending)"),
                             fontsize=10, color=text_muted)
                 peak_hr = int(pred.idxmax().hour if hasattr(pred.index, "hour") else pred.values.argmax())
                 detail.text(0.045, 0.895,
-                            _clean_pdf_text(f"Total Forecast Generation: {float(pred.sum()):,.1f} kWh | Peak Generation: {float(pred.max()):,.1f} kW at {peak_hr:02d}:00"),
+                            _clean_pdf_text(f"Total Forecast Generation: {float(pred.sum()):,.1f} kWh | Peak Generation: {float(pred.max()):,.1f} kW at {peak_hr:02d}:00 | Simulated PV Production: Pending"),
                             fontsize=9.2, fontweight="bold", color=text_dark)
 
                 fc_power_rows = []
@@ -2089,7 +2374,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                              "Temperature (C)", "Cloud Cover %"], fc_power_rows, 7.8)
                 detail.text(0.045, 0.43, "Atmospheric & Environmental Factors", fontsize=10, fontweight="bold", color=navy)
                 _draw_table(detail.add_axes([0.04, 0.025, 0.92, 0.37]),
-                            ["Hour", "Humidity %", "Wind Speed m/s", "Dust Index AOD", "Rain Probability %"],
+                            ["Hour", "Humidity %", "Wind Speed 2m m/s", "Atmospheric AOD", "Precipitation Prob. %"],
                             fc_env_rows, 8.0)
 
             pdf.savefig(detail, facecolor=detail.get_facecolor(), edgecolor="none")

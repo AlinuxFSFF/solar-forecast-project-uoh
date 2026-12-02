@@ -15,8 +15,8 @@ import pandas as pd
 
 BASE = Path(__file__).parent
 DATA_FILE = BASE / "solar_cleaned.csv"
-LAT, LON = 27.5114, 41.6907
-TZ = "Asia/Riyadh"                               # Saudi Arabia time zone (UTC+3), also used by Hail
+LAT, LON = 24.7206, 46.7056
+TZ = "Asia/Riyadh"
 WIND_10M_TO_2M = (2.0 / 10.0) ** 0.143          # power law, NASA WS2M is at 2 m, Open-Meteo at 10 m
 
 FC_URL = "https://api.open-meteo.com/v1/forecast"
@@ -57,9 +57,12 @@ def clear_sky_climatology(df=None):
 
 
 def _to_features(w, aod, clim):
-    """Open-Meteo hourly frames -> model features (NASA conventions, Hail local time).
-    NASA hour H = mean over [H, H+1). Open-Meteo radiation at H = mean over [H-1, H) -> take value at H+1.
-    Instantaneous variables (temp, RH, wind, cloud) -> mean of values at H and H+1."""
+    """Open-Meteo hourly frames -> model features aligned to NASA POWER [H, H+1) conventions (Riyadh local time).
+    - Preceding-hour integrated variables (shortwave_radiation, precipitation, precipitation_probability):
+      Open-Meteo value at H+1 covers [H, H+1).
+    - Instantaneous variables (temperature_2m, relative_humidity_2m, cloud_cover, wind_speed_10m, AOD):
+      midpoint mean (value[H] + value[H+1]) / 2 over [H, H+1).
+    - Wind speed at 10 m (m/s) is scaled to 2 m height using the Hellmann power law (2/10)^0.143 to match NASA WS2M."""
     nxt = w.shift(-1)
     out = pd.DataFrame(index=w.index)
     out["Irradiance"] = nxt["shortwave_radiation"]
@@ -76,11 +79,11 @@ def _to_features(w, aod, clim):
     # Irradiance only where the sun is up (clear-sky climatology > 0)
     out.loc[out["Clear Sky Irradiance"] <= 0, "Irradiance"] = 0.0
     if "precipitation_probability" in w.columns:
-        out["Rain Prob"] = w["precipitation_probability"].fillna(0.0).clip(0.0, 100.0)
+        out["Rain Prob"] = nxt["precipitation_probability"].fillna(w["precipitation_probability"]).fillna(0.0).clip(0.0, 100.0)
     else:
         out["Rain Prob"] = 0.0
     if "precipitation" in w.columns:
-        out["Rain mm"] = w["precipitation"].fillna(0.0).clip(lower=0.0)
+        out["Rain mm"] = nxt["precipitation"].fillna(w["precipitation"]).fillna(0.0).clip(lower=0.0)
     else:
         out["Rain mm"] = 0.0
     out.index.name = "Datetime"
@@ -90,7 +93,7 @@ def _to_features(w, aod, clim):
 
 # ------------------------------------------------------------------ Public API
 def fetch_tomorrow(clim=None, today=None):
-    """Hourly model inputs for tomorrow (Hail) from the live Open-Meteo weather + aerosol forecast.
+    """Hourly model inputs for tomorrow (Riyadh) from Open-Meteo Weather API + Air Quality API.
     Returns (DataFrame with 24 rows, info dict)."""
     clim = clear_sky_climatology() if clim is None else clim
     today = pd.Timestamp.now(tz=TZ).tz_localize(None).normalize() if today is None else pd.Timestamp(today)
@@ -101,7 +104,7 @@ def fetch_tomorrow(clim=None, today=None):
     day = feats.loc[tomorrow: tomorrow + pd.Timedelta(hours=23)]
     if len(day) != 24:
         raise RuntimeError(f"Weather forecast for {tomorrow:%Y-%m-%d} is incomplete ({len(day)} hours).")
-    info = {"source": "Open-Meteo weather forecast + CAMS aerosol forecast",
+    info = {"source": "Open-Meteo Weather API + Open-Meteo Air Quality API (CAMS AOD)",
             "fetched_at": pd.Timestamp.now(tz=TZ).strftime("%Y-%m-%d %H:%M"), "date": tomorrow}
     return day, info
 
@@ -110,16 +113,21 @@ RAIN_VARS = "precipitation,precipitation_probability"
 
 
 def fetch_rain_outlook(date):
-    """Hourly rain forecast for `date` (local time) from Open-Meteo: precipitation (mm) and probability (%).
-    Used for alerts only — rain is not a model input; its effect reaches the model through irradiance/cloud cover."""
+    """Hourly precipitation forecast for `date` (local time) from Open-Meteo: precipitation (mm) and probability (%).
+    Used for alerts only — precipitation is not a model input; its effect reaches the model through irradiance/cloud cover."""
     d = pd.Timestamp(date).normalize()
     s = d.strftime("%Y-%m-%d")
-    w = _hourly_frame(_get_json(_query(FC_URL, f"&hourly={RAIN_VARS}&start_date={s}&end_date={s}")))
-    return w.loc[d: d + pd.Timedelta(hours=23)]
+    e = (d + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    w = _hourly_frame(_get_json(_query(FC_URL, f"&hourly={RAIN_VARS}&start_date={s}&end_date={e}")))
+    nxt = w.shift(-1)
+    aligned = pd.DataFrame(index=w.index)
+    aligned["precipitation"] = nxt["precipitation"].fillna(w["precipitation"]).fillna(0.0).clip(lower=0.0)
+    aligned["precipitation_probability"] = nxt["precipitation_probability"].fillna(w["precipitation_probability"]).fillna(0.0).clip(0.0, 100.0)
+    return aligned.loc[d: d + pd.Timedelta(hours=23)]
 
 
 def fetch_day_actuals(date, clim=None):
-    """Fetches observed/analysis hourly weather for `date` (Hail) from Open-Meteo to compute actual PV output."""
+    """Fetches observed/analysis hourly weather for `date` (Riyadh) from Open-Meteo to compute simulated PV production."""
     clim = clear_sky_climatology() if clim is None else clim
     d = pd.Timestamp(date).normalize()
     s_str = d.strftime("%Y-%m-%d")

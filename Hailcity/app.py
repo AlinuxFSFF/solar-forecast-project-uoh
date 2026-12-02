@@ -93,6 +93,57 @@ div[data-baseweb="input"] input {{ background:transparent !important; }}
 .alert-item .tt {{ font-weight:700; }}
 .badge {{ display:inline-block; padding:3px 12px; border-radius:12px; font-size:.80rem; font-weight:600; }}
 .small {{ color:#6B7C99; font-size:.85rem; }}
+
+/* Always-visible, crisp, color-coded Plotly chart toolbar (modebar) */
+.js-plotly-plot .plotly .modebar-container {{
+    opacity:1 !important;
+    visibility:visible !important;
+    top:6px !important;
+    right:4px !important;
+}}
+.js-plotly-plot .plotly .modebar {{
+    background:#FFFFFF !important;
+    border:none !important;
+    border-radius:0 !important;
+    padding:0 !important;
+    box-shadow:none !important;
+    opacity:1 !important;
+}}
+.js-plotly-plot .plotly .modebar-group {{
+    background:transparent !important;
+    padding:0 2px !important;
+}}
+.js-plotly-plot .plotly .modebar-btn {{
+    opacity:1 !important;
+    padding:2px 3px !important;
+    border-radius:4px !important;
+    transition:background 0.15s ease, transform 0.15s ease;
+}}
+.js-plotly-plot .plotly .modebar-btn:hover {{
+    background:#F4F6FA !important;
+    transform:scale(1.12);
+}}
+.js-plotly-plot .plotly .modebar-btn svg {{ width:18.5px !important; height:18.5px !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-title*="Download"] path {{ fill:#2B6CC4 !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-val="zoom"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title="Zoom"] path {{ fill:#1C2F5E !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-val="pan"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title="Pan"] path {{ fill:#0F766E !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-val="in"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title="Zoom in"] path {{ fill:#1E7B4C !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-val="out"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title="Zoom out"] path {{ fill:#C0392B !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-val="auto"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title="Autoscale"] path {{ fill:#6D28D9 !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-val="reset"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title="Reset axes"] path {{ fill:#B8620A !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-title*="Fullscreen"] path {{ fill:#0284C7 !important; }}
+.js-plotly-plot .plotly .modebar-btn[data-title*="Box"] path,
+.js-plotly-plot .plotly .modebar-btn[data-title*="Lasso"] path {{ fill:#475569 !important; }}
+.js-plotly-plot .plotly .modebar-btn.active {{
+    background:#F4F6FA !important;
+    box-shadow:none !important;
+}}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -114,12 +165,12 @@ def get_clear_sky_clim():
     return fw.clear_sky_climatology(get_full_data())
 
 
-@st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Hail...")
+@st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Riyadh...")
 def get_tomorrow_weather(today_str):
     return fw.fetch_tomorrow(get_clear_sky_clim(), today=today_str)
 
 
-def hail_today():
+def riyadh_today():
     return pd.Timestamp.now(tz=fw.TZ).tz_localize(None).normalize()
 
 
@@ -146,7 +197,7 @@ def tomorrow_weather(ctx, force=False):
         get_tomorrow_weather.clear()
     try:
         X, info = get_tomorrow_weather(str(ctx.today.date()))
-        return X, f"Open-Meteo weather forecast for Hail (fetched {info['fetched_at']})", True
+        return X, f"Open-Meteo weather forecast for Riyadh (fetched {info['fetched_at']})", True
     except Exception:
         X = sc.climatology_day(get_full_data(), ctx.tomorrow)
         return X, "Typical weather for this season (NASA climatology) — live forecast unavailable", False
@@ -165,7 +216,7 @@ def context():
         "mape": float(m.get("mape_pct", 7.5)),
         "r2": float(m.get("r2", 0.95)),
     }
-    today = hail_today()
+    today = riyadh_today()
     tomorrow = today + pd.Timedelta(days=1)
     thresholds = sc.historical_decision_thresholds(full_df, date=tomorrow)
     return SimpleNamespace(
@@ -203,13 +254,15 @@ def forecast_daily_row(X, pred, actual=None, with_rain=False):
 
 
 def fmt_acc(m):
-    """Exact accuracy and error figures (no integer rounding or approximation symbols)."""
+    """Exact accuracy and error figures (shows N/A when no valid daylight/non-zero hours exist yet)."""
+    def _f(v, suffix="", dec=2):
+        return f"{v:.{dec}f}{suffix}" if (v is not None and pd.notna(v) and np.isfinite(v)) else "N/A"
     return {
-        "accuracy": f"{m['accuracy']:.2f} %",
-        "mae": f"{m['mae']:.2f} kW",
-        "rmse": f"{m['rmse']:.2f} kW",
-        "r2": f"{m['r2']:.4f}",
-        "mape": f"{m['mape']:.2f} %",
+        "accuracy": _f(m.get("accuracy"), " %", 2),
+        "mae": _f(m.get("mae"), " kW", 2),
+        "rmse": _f(m.get("rmse"), " kW", 2),
+        "r2": _f(m.get("r2"), "", 4),
+        "mape": _f(m.get("mape"), " %", 2),
     }
 
 
@@ -257,17 +310,44 @@ def card_title(text):
 
 def style_fig(fig, height=380):
     fig.update_layout(
-        height=height, margin=dict(l=10, r=10, t=30, b=10), plot_bgcolor="white", paper_bgcolor="white",
-        font=dict(size=13, color="#2B3A55"), hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        height=height, margin=dict(l=16, r=16, t=50, b=18), plot_bgcolor="white", paper_bgcolor="white",
+        font=dict(size=13, color="#1C2F5E", family="Segoe UI, Arial, sans-serif"), hovermode="x unified",
+        legend=dict(
+            orientation="h",
+            xref="container", x=0.0, xanchor="left",
+            yref="container", y=0.985, yanchor="top",
+            font=dict(size=11.5, color="#1C2F5E"),
+            bgcolor="rgba(255,255,255,0.96)", bordercolor="#C9D8EE", borderwidth=1,
+        ),
+        modebar=dict(bgcolor="#FFFFFF", color="#1C2F5E", activecolor="#2B6CC4"),
     )
-    fig.update_xaxes(gridcolor="#E3EAF5", linecolor="#9FB2D1", showline=True)
-    fig.update_yaxes(gridcolor="#E3EAF5", linecolor="#9FB2D1", showline=True, rangemode="tozero")
+    fig.update_xaxes(
+        gridcolor="#DCE6F5", linecolor="#1C2F5E", linewidth=1.4, showline=True,
+        title_font=dict(size=14, color="#1C2F5E"),
+        tickfont=dict(size=12.5, color="#1C2F5E"),
+    )
+    fig.update_yaxes(
+        gridcolor="#DCE6F5", linecolor="#1C2F5E", linewidth=1.4, showline=True, rangemode="tozero",
+        title_font=dict(size=14, color="#1C2F5E"),
+        tickfont=dict(size=12.5, color="#1C2F5E"),
+    )
     return fig
 
 
 def show(fig):
-    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
+    st.plotly_chart(
+        fig,
+        width="stretch",
+        config={
+            "displaylogo": False,
+            "displayModeBar": True,
+            "modeBarButtonsToRemove": [
+                "select2d", "lasso2d", "toggleSpikelines",
+                "hoverClosestCartesian", "hoverCompareCartesian",
+            ],
+            "toImageButtonOptions": {"format": "png", "scale": 2},
+        },
+    )
 
 
 def fmt_day(d):
@@ -286,12 +366,13 @@ def chart_selector(key, options):
     return st.radio("Chart Style", options, horizontal=True, key=key, label_visibility="collapsed")
 
 
-def fig_hourly_compare(index, pred, actual, day, chart_type="Line", entry=None):
+def fig_hourly_compare(index, pred, actual, day, chart_type="Line", entry=None, weather_corrected=None):
     day = pd.Timestamp(day)
     fig = go.Figure()
 
-    act_hover = "%{y:.2f} kW<extra>Actual output</extra>"
-    fc_hover = "%{y:.2f} kW<extra>Saved Forecast</extra>"
+    act_hover = "%{y:.2f} kW<extra>Simulated PV Production</extra>"
+    fc_hover = "%{y:.2f} kW<extra>Day-Ahead Forecast</extra>"
+    wc_hover = "%{y:.2f} kW<extra>Weather-Corrected Forecast</extra>"
     act_cd = None
     fc_cd = None
 
@@ -302,52 +383,65 @@ def fig_hourly_compare(index, pred, actual, day, chart_type="Line", entry=None):
         a_tmp = entry.get("actual_temp") or [None] * 24
         if actual is not None:
             act_cd = [
-                f" (Irr: { float(ai):.0f} W/m² · Temp: {float(at):.1f}°C)"
+                f" (Obs. Irr: {float(ai):.0f} W/m² · Temp: {float(at):.1f}°C)"
                 if ai is not None and pd.notna(ai) and at is not None and pd.notna(at) else ""
                 for ai, at in zip(a_irr, a_tmp)
             ]
-            act_hover = "<b>%{y:.2f} kW</b>%{customdata}<extra>Actual output</extra>"
+            act_hover = "<b>%{y:.2f} kW</b>%{customdata}<extra>Simulated PV Production</extra>"
         if pred is not None:
             a_vals = actual.values if actual is not None else [np.nan] * len(pred)
             fc_cd = [
-                (f" (Error: {float(p - a):+.2f} kW · Fcst Irr: {float(fi):.0f} W/m² · {float(ft):.1f}°C)"
+                (f" (Diff: {float(p - a):+.2f} kW · Fcst Irr: {float(fi):.0f} W/m² · {float(ft):.1f}°C)"
                  if pd.notna(a) else f" (Fcst Irr: {float(fi):.0f} W/m² · {float(ft):.1f}°C)")
                 for p, a, fi, ft in zip(pred.values, a_vals, f_irr, f_tmp)
             ]
-            fc_hover = "<b>%{y:.2f} kW</b>%{customdata}<extra>Saved Forecast</extra>"
+            fc_hover = "<b>%{y:.2f} kW</b>%{customdata}<extra>Day-Ahead Forecast</extra>"
+
+    has_wc = weather_corrected is not None and weather_corrected.notna().any()
 
     if chart_type == "Bar":
         if actual is not None:
-            fig.add_trace(go.Bar(x=index, y=actual.values, name="Actual output", marker_color=BLUE,
+            fig.add_trace(go.Bar(x=index, y=actual.values, name="Simulated PV Production", marker_color=BLUE,
                                  customdata=act_cd, hovertemplate=act_hover))
+        if has_wc:
+            fig.add_trace(go.Bar(x=index, y=weather_corrected.values, name="Weather-Corrected Forecast", marker_color=GREEN, opacity=0.85,
+                                 hovertemplate=wc_hover))
         if pred is not None:
-            fig.add_trace(go.Bar(x=index, y=pred.values, name="Saved Forecast", marker_color=RED, opacity=0.9,
+            fig.add_trace(go.Bar(x=index, y=pred.values, name="Day-Ahead Forecast", marker_color=RED, opacity=0.9,
                                  customdata=fc_cd, hovertemplate=fc_hover))
         fig.update_layout(barmode="group")
     elif chart_type == "Step":
         if actual is not None:
-            fig.add_trace(go.Scatter(x=index, y=actual.values, name="Actual output", mode="lines+markers",
+            fig.add_trace(go.Scatter(x=index, y=actual.values, name="Simulated PV Production", mode="lines+markers",
                                      line=dict(color=BLUE, width=3, shape="hv"), marker=dict(size=6),
                                      fill="tozeroy", fillcolor="rgba(43,108,196,0.12)",
                                      customdata=act_cd, hovertemplate=act_hover))
+        if has_wc:
+            fig.add_trace(go.Scatter(x=index, y=weather_corrected.values, name="Weather-Corrected Forecast", mode="lines",
+                                     line=dict(color=GREEN, width=2.5, dash="dashdot", shape="hv"),
+                                     hovertemplate=wc_hover))
         if pred is not None:
             fill_mode = "tozeroy" if actual is None else None
             fill_col = "rgba(192,57,43,0.12)" if actual is None else None
-            fig.add_trace(go.Scatter(x=index, y=pred.values, name="Saved Forecast", mode="lines+markers",
+            fig.add_trace(go.Scatter(x=index, y=pred.values, name="Day-Ahead Forecast", mode="lines+markers",
                                      line=dict(color=RED, width=3, dash="dash", shape="hv"),
                                      marker=dict(size=6, symbol="diamond"),
                                      fill=fill_mode, fillcolor=fill_col,
                                      customdata=fc_cd, hovertemplate=fc_hover))
     else:
         if actual is not None:
-            fig.add_trace(go.Scatter(x=index, y=actual.values, name="Actual output", mode="lines+markers",
+            fig.add_trace(go.Scatter(x=index, y=actual.values, name="Simulated PV Production", mode="lines+markers",
                                      line=dict(color=BLUE, width=3), marker=dict(size=6), fill="tozeroy",
                                      fillcolor="rgba(43,108,196,0.15)",
                                      customdata=act_cd, hovertemplate=act_hover))
+        if has_wc:
+            fig.add_trace(go.Scatter(x=index, y=weather_corrected.values, name="Weather-Corrected Forecast", mode="lines",
+                                     line=dict(color=GREEN, width=2.5, dash="dashdot"),
+                                     hovertemplate=wc_hover))
         if pred is not None:
             fill_mode = "tozeroy" if actual is None else None
             fill_col = "rgba(192,57,43,0.12)" if actual is None else None
-            fig.add_trace(go.Scatter(x=index, y=pred.values, name="Saved Forecast", mode="lines+markers",
+            fig.add_trace(go.Scatter(x=index, y=pred.values, name="Day-Ahead Forecast", mode="lines+markers",
                                      line=dict(color=RED, width=3, dash="dash"), marker=dict(size=6, symbol="diamond"),
                                      fill=fill_mode, fillcolor=fill_col,
                                      customdata=fc_cd, hovertemplate=fc_hover))
@@ -359,15 +453,15 @@ def fig_hourly_compare(index, pred, actual, day, chart_type="Line", entry=None):
             fig.add_vline(x=ts_now, line_width=1.8, line_dash="dot", line_color=ORANGE)
             fig.add_annotation(
                 x=ts_now, y=1.0, yref="paper",
-                text=f"Live ({lh:02d}:00)", showarrow=False,
+                text=f"Preliminary ({lh:02d}:00)", showarrow=False,
                 font=dict(size=11, color=ORANGE),
-                bgcolor="rgba(255,255,255,0.9)", bordercolor=ORANGE, borderwidth=1, borderpad=3,
+                bgcolor="rgba(255,255,255,0.92)", bordercolor=ORANGE, borderwidth=1, borderpad=3,
                 yshift=4,
             )
 
     fig.update_xaxes(tickformat="%H:%M", dtick=3 * 3600 * 1000, range=[day - pd.Timedelta(minutes=30),
                      day + pd.Timedelta(hours=23, minutes=30)],
-                     title=f"Hour of day — {fmt_day(day)} (Hail time, UTC+3)")
+                     title=f"Hour of day — {fmt_day(day)} (Riyadh time, UTC+3)")
     fig.update_yaxes(title="Power (kW)")
     return style_fig(fig)
 
@@ -379,35 +473,35 @@ def fig_forecast_module(Xday, pred, clear, actual, day, chart_type="Bar", height
     cld_v = Xday["Cloud Cover"].values if "Cloud Cover" in Xday.columns else np.zeros(len(Xday))
     cdata = np.column_stack([irr_v, tmp_v, cld_v])
     fc_hover = (
-        "<b>%{y:.1f} kW</b> &nbsp;<span style='color:#6B7C99'>"
+        "<b>%{y:.1f} kW</b> &nbsp;<span style='color:#44556F'>"
         "(Irr: %{customdata[0]:.0f} W/m² · Temp: %{customdata[1]:.1f}°C · Cloud: %{customdata[2]:.0f}%)</span>"
-        "<extra>Forecasted</extra>"
+        "<extra>Day-Ahead Forecast</extra>"
     )
     fig = go.Figure()
     if chart_type == "Line":
-        fig.add_trace(go.Scatter(x=labels, y=pred.values, name="Forecasted", mode="lines+markers",
+        fig.add_trace(go.Scatter(x=labels, y=pred.values, name="Day-Ahead Forecast", mode="lines+markers",
                                  line=dict(color=RED, width=3), marker=dict(size=6),
                                  customdata=cdata, hovertemplate=fc_hover))
     elif chart_type == "Area":
-        fig.add_trace(go.Scatter(x=labels, y=pred.values, name="Forecasted", mode="lines+markers",
+        fig.add_trace(go.Scatter(x=labels, y=pred.values, name="Day-Ahead Forecast", mode="lines+markers",
                                  line=dict(color=RED, width=3, shape="spline"), marker=dict(size=6),
                                  fill="tozeroy", fillcolor="rgba(192,57,43,0.15)",
                                  customdata=cdata, hovertemplate=fc_hover))
     else:
-        fig.add_trace(go.Bar(x=labels, y=pred.values, name="Forecasted", marker_color=RED, opacity=0.9,
+        fig.add_trace(go.Bar(x=labels, y=pred.values, name="Day-Ahead Forecast", marker_color=RED, opacity=0.9,
                              customdata=cdata, hovertemplate=fc_hover))
     if clear is not None:
         fig.add_trace(go.Scatter(
             x=labels, y=clear.values, name="Clear-Sky Potential", mode="lines",
-            line=dict(color=GREEN, width=2, dash="dot"),
+            line=dict(color=GREEN, width=2.2, dash="dot"),
             visible="legendonly",
             hovertemplate="<b>%{y:.1f} kW</b> (Clear-Sky Max)<extra>Clear-Sky Potential</extra>",
         ))
     if actual is not None:
-        fig.add_trace(go.Scatter(x=labels, y=actual.values, name="Actual", mode="lines+markers",
+        fig.add_trace(go.Scatter(x=labels, y=actual.values, name="Simulated PV Production", mode="lines+markers",
                                  line=dict(color=BLUE, width=2.5, dash="dot"), marker=dict(size=6),
-                                 hovertemplate="%{y:.1f} kW<extra>Actual</extra>"))
-    fig.update_xaxes(title=f"Hour of day — {fmt_day(day)} (Hail time, UTC+3)", tickangle=-45, type="category")
+                                 hovertemplate="%{y:.1f} kW<extra>Simulated PV Production</extra>"))
+    fig.update_xaxes(title=f"Hour of day — {fmt_day(day)} (Riyadh time, UTC+3)", tickangle=-45, type="category")
     fig.update_yaxes(title="Power (kW)")
     return style_fig(fig, height=height)
 
@@ -426,7 +520,7 @@ def page_login():
                 f'stroke="#C9700F" stroke-width="7"/>{rays}</svg>'
                 f'<div style="color:white;font-size:2.1rem;font-weight:700;margin-top:1rem">SolarForecast</div>'
                 f'<div style="color:#8FA6CF;font-size:1.05rem;margin-top:2.2rem;line-height:1.6">'
-                f'AI-Powered Energy Intelligence<br>for Saudi Arabia (Hail)</div>'
+                f'AI-Powered Energy Intelligence<br>for Saudi Arabia (Riyadh)</div>'
                 f'<div style="width:260px;height:7px;background:{BLUE};margin-top:2rem"></div>',
                 unsafe_allow_html=True)
     with right:
@@ -448,7 +542,7 @@ def page_login():
 
 def forecast_kpis(pred, X):
     win = sc.peak_window(pred)
-    return {"Peak Hour": f"{win[0]:02d}:00–{win[1]:02d}:00" if win else "—",
+    return {"Peak Production Period": f"{win[0]:02d}:00–{win[1]:02d}:00" if win else "—",
             "Peak Power": f"{pred.max():,.2f} kW",
             "Daily Energy": f"{pred.sum():,.2f} kWh"}
 
@@ -456,7 +550,8 @@ def forecast_kpis(pred, X):
 def page_dashboard(ctx):
     day = ctx.tomorrow
     with st.container(key="card_head"):
-        header("Main Dashboard — Next 24 Hours", f"{sc.STATION['name']} &nbsp;·&nbsp; {fmt_day(day)}")
+        header("Main Dashboard — Tomorrow's Forecast (Day-Ahead)",
+               f"{sc.STATION['name']} &nbsp;·&nbsp; {fmt_day(day)}")
 
     X, src, live = tomorrow_weather(ctx)
     feats = ctx.meta["features"]
@@ -472,14 +567,15 @@ def page_dashboard(ctx):
     today_str = ctx.today.strftime("%Y-%m-%d")
     if today_str in maint_sched and not maint_sched[today_str].get("completed", False):
         m_td = maint_sched[today_str]
-        note_td = m_td.get("note", "Scheduled preventive maintenance & panel inspection")
+        m_lbl = sc.maint_type_label(m_td)
+        note_td = m_td.get("note", f"Scheduled {m_lbl.lower()}")
         all_td = m_td.get("all_day", True)
         win_td = "Full Day (24h · 00:00–23:59)" if all_td else f"Window {sc.format_maint_window(m_td)}"
         td_row = pd.DataFrame([{
             "Date": ctx.today,
-            "Type": f"Scheduled Maintenance (Today {today_str} · {win_td})",
+            "Type": f"Scheduled {m_lbl} (Today {today_str} · {win_td})",
             "Severity": "Warning",
-            "Details": f"{note_td} · Active PV system maintenance today ({today_str}, {win_td})",
+            "Details": f"{note_td} · Active today ({today_str}, {win_td}). Recommended action: Adjust expected available output.",
         }])
         day_alerts = pd.concat([td_row, day_alerts], ignore_index=True)
 
@@ -487,13 +583,12 @@ def page_dashboard(ctx):
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        kpi(k["Peak Power"], "Forecast Peak", k["Peak Hour"], "#44556F", BLUE)
+        kpi(k["Peak Power"], "Forecast Peak", k["Peak Production Period"], "#44556F", BLUE)
     with c2:
-        kpi(k["Daily Energy"], "Forecast Energy", "Next 24 hours", "#6B7C99", BLUE)
+        kpi(k["Daily Energy"], "Forecast Energy", "Tomorrow (Day-Ahead)", "#6B7C99", BLUE)
     with c3:
         op = sc.operational_decision(pred.sum(), ctx.thresholds, maint_info=m_tmw)
-        state_card(op["badge"], f'{k["Daily Energy"]} · {op["action"]}',
-                   op["color"], "Operational Decision")
+        state_card(op["badge"], op["action"], op["color"], "Operational Decision")
     with c4:
         kpi(f"{len(day_alerts)}", "Alerts Tomorrow", day_alerts["Type"].iloc[0] if len(day_alerts) else "None",
             ORANGE if len(day_alerts) else GREEN, ORANGE)
@@ -501,9 +596,9 @@ def page_dashboard(ctx):
     left, right = st.columns([2.1, 1])
     with left:
         with st.container(key="card_chart"):
-            ch_t1, ch_t2 = st.columns([3.2, 1.0], vertical_alignment="center")
+            ch_t1, ch_t2 = st.columns([2.1, 1.3], vertical_alignment="center")
             with ch_t1:
-                card_title("Next 24-Hour Forecast")
+                card_title("Tomorrow's Forecast (Day-Ahead)")
             with ch_t2:
                 dash_chart = chart_selector("dash_chart_mode", FC_CHART_MODES)
             show(fig_forecast_module(X, pred, clear, None, day, chart_type=dash_chart, height=520))
@@ -547,7 +642,7 @@ def cb_fetch_weather(ctx, ranges, force=True):
     _fc_set_widgets(vals)
     issues, warnings = sc.validate_inputs(vals, ranges, X["Clear Sky Irradiance"].max())
     _fc_accept(vals, issues, warnings)
-    st.session_state["fc_msg"] = (("success", "Inputs filled from tomorrow's weather forecast for Hail.") if live else
+    st.session_state["fc_msg"] = (("success", "Inputs filled from tomorrow's weather forecast for Riyadh.") if live else
                                   ("warning", "Weather service unreachable — typical seasonal values were used instead."))
 
 
@@ -558,11 +653,40 @@ def cb_clear():
     st.session_state["fc_msg"] = ("info", "All values cleared. Enter new values, or press Fetch.")
 
 
+def render_openmeteo_notes():
+    """Collapsible Open-Meteo calculation notes with interactive web UI charts and live JSON links."""
+    city_name = sc.STATION["name"]
+    tz_enc = fw.TZ.replace("/", "%2F")
+    w_ui_url = (
+        f"https://open-meteo.com/en/docs#latitude={fw.LAT}&longitude={fw.LON}"
+        f"&hourly={fw.WEATHER_VARS},{fw.RAIN_VARS}&timezone={tz_enc}&wind_speed_unit=ms&forecast_days=3"
+    )
+    aq_ui_url = (
+        f"https://open-meteo.com/en/docs/air-quality-api#latitude={fw.LAT}&longitude={fw.LON}"
+        f"&hourly=aerosol_optical_depth&timezone={tz_enc}&forecast_days=3"
+    )
+    w_json_url = fw._query(fw.FC_URL, f"&hourly={fw.WEATHER_VARS},{fw.RAIN_VARS}&forecast_days=3&wind_speed_unit=ms")
+    aq_json_url = fw._query(fw.AQ_URL, "&hourly=aerosol_optical_depth&forecast_days=3")
+    with st.expander("Open-Meteo calculation notes & live data links", expanded=False):
+        st.markdown(
+            f"**Open-Meteo live verification ({city_name} · {fw.LAT}°N, {fw.LON}°E · `{fw.TZ}`):**\n"
+            f"- **Weather Forecast**: [Interactive Charts UI]({w_ui_url}) &nbsp;·&nbsp; [Raw API JSON]({w_json_url})\n"
+            f"- **Air Quality (CAMS AOD)**: [Interactive Charts UI]({aq_ui_url}) &nbsp;·&nbsp; [Raw API JSON]({aq_json_url})\n\n"
+            "**How hourly Open-Meteo values are aggregated & aligned to NASA POWER conventions:**\n"
+            "- **Solar Irradiance (W/m²)**: Daily peak of hourly `shortwave_radiation` aligned to `[H, H+1)`.\n"
+            "- **Temperature (°C)**: Daily max of hourly 2 m temperature (`temperature_2m`, midpoint mean over `[H, H+1)`).\n"
+            "- **Cloud Cover & Humidity (%)**: 24-hour daily mean of hourly values.\n"
+            "- **Wind Speed at 2 m (m/s)**: 24-hour daily mean scaled from Open-Meteo `wind_speed_10m` via Hellmann power law `(2/10)^0.143` to match NASA POWER `WS2M`.\n"
+            "- **Atmospheric AOD (550 nm)**: 24-hour daily mean from Open-Meteo Air Quality API (CAMS); airborne aerosol proxy, not direct panel dust.\n"
+            "- **Precipitation Probability (%)**: Daily maximum hourly `precipitation_probability`."
+        )
+
+
 def page_forecast(ctx):
     day = ctx.tomorrow
     with st.container(key="card_head"):
-        header("Forecast Module — Next 24 Hours",
-               f"{sc.STATION['name']} &nbsp;·&nbsp; {fmt_day(day)} &nbsp;·&nbsp; 00:00 – 23:00")
+        header("Forecast Module — Tomorrow's Forecast (Day-Ahead)",
+               f"{sc.STATION['name']} &nbsp;·&nbsp; {fmt_day(day)}")
 
     ranges = sc.seasonal_ranges(ctx.daily_tbl, day)
     if st.session_state.get("fc_day") != day:
@@ -599,6 +723,7 @@ def page_forecast(ctx):
             if "fc_msg" in st.session_state:
                 kind, msg = st.session_state.pop("fc_msg")
                 getattr(st, kind)(msg)
+            render_openmeteo_notes()
 
     if run:
         if any(v is None for v in vals.values()):
@@ -669,7 +794,7 @@ def render_forecast_results(ctx, day, base_X, base_src, res):
                            mime="application/pdf", width="stretch", type="primary", key="pdf_fc")
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        kpi(kpis["Peak Hour"], "Peak Hour", top=BLUE)
+        kpi(kpis["Peak Production Period"], "Peak Production Period", top=BLUE)
     with c2:
         kpi(kpis["Peak Power"], "Peak Power", top=BLUE)
     with c3:
@@ -680,11 +805,25 @@ def render_forecast_results(ctx, day, base_X, base_src, res):
     show(fig_forecast_module(Xs, pred, None, None, day, chart_type=fc_chart))
     if state == sc.STATE_BAD:
         st.error("**Forced forecast (outside physical Earth bounds):**" + "".join(f"\n- {i}" for i in res["issues"]))
+    cs_peak = float(base_X["Clear Sky Irradiance"].max())
+    var_cloud = sc.variable_cloud_advisory(res["inputs"], cs_peak)
+    if var_cloud:
+        st.warning(f"**{var_cloud['title']}**\n\n{var_cloud['message']}")
     if res.get("warnings"):
-        st.warning(
-            "**Climatic & logical consistency advisories (forecast computed with reduced confidence):**"
+        st.info(
+            "**Weather & Scenario Advisories:**"
             + "".join(f"\n- {w}" for w in res["warnings"])
         )
+
+
+def _fmt_series_display(vals, dec=2, na_label="N/A"):
+    out = []
+    for v in vals:
+        if v is None or (isinstance(v, (float, np.floating)) and not np.isfinite(v)) or pd.isna(v):
+            out.append(na_label)
+        else:
+            out.append(f"{float(v):.{dec}f}")
+    return out
 
 
 def page_verification(ctx):
@@ -724,51 +863,87 @@ def page_verification(ctx):
     with day_col:
         with st.container(key="card_head"):
             if is_today_live:
-                header("24-Hour Forecast Verification",
-                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Live Today (24h Forecast · Actual up to {last_hr:02d}:00)</b>")
+                header("Preliminary Verification (In-Progress Day)",
+                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Preliminary Verification (24h Forecast · Simulated PV up to {last_hr:02d}:00)</b>")
             elif has_actual:
-                header("24-Hour Forecast Verification",
-                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Completed Day (24h Forecast vs 24h Actual)</b>")
+                header("Final Verification (Completed Day)",
+                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Completed Day (24h Forecast vs Simulated PV Production)</b>")
             else:
-                header("24-Hour Forecast Verification",
-                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Forecast Only (Upcoming Day — Actual starts live when day begins)</b>")
+                header("Forecast Verification — Verification Pending",
+                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Forecast Only (Upcoming Day — Simulated PV Production Pending)</b>")
 
     idx = pd.date_range(target_day, periods=24, freq="h", name="Datetime")
     pred = pd.Series(np.asarray(entry["forecast_kw"], dtype=float), index=idx)
     f_peak = float(pred.max())
     f_kwh = float(pred.sum())
+    clim = get_clear_sky_clim()
+    ver_m = None
+    ver_calc = None
 
     if has_actual:
-        actual = pd.Series(np.asarray(entry["actual_kw"], dtype=float), index=idx)
+        actual = pd.Series(np.asarray([v if v is not None else np.nan for v in entry["actual_kw"]], dtype=float), index=idx)
+        wc_pred = sc.compute_weather_corrected_forecast(ctx.model, ctx.meta["features"], entry, clim, target_day)
         a_valid = actual.dropna()
-        a_peak = float(a_valid.max()) if len(a_valid) else 0.0
-        a_kwh = float(a_valid.sum()) if len(a_valid) else 0.0
+        a_peak = float(a_valid.max()) if len(a_valid) else float("nan")
+        a_kwh = float(a_valid.sum()) if len(a_valid) else float("nan")
+        wc_valid = wc_pred.dropna() if wc_pred is not None else pd.Series(dtype=float)
+        wc_kwh = float(wc_valid.sum()) if len(wc_valid) else float("nan")
         m = sc.metrics(actual, pred, ctx.cap)
+        ver_m = m
+        valid_pair = actual.notna() & pred.notna()
+        a_p = actual[valid_pair]
+        f_p = pred[valid_pair]
+        dl_mask = (a_p > 0.0) | (f_p > 0.0)
+        if dl_mask.any():
+            a_dl = a_p[dl_mask]
+            f_dl = f_p[dl_mask]
+            err_dl = a_dl - f_dl
+            abs_sum = float(err_dl.abs().sum())
+            ss_res = float((err_dl ** 2).sum())
+            ss_tot = float(((a_dl - a_dl.mean()) ** 2).sum())
+            ver_calc = {
+                "date": target_day.strftime("%Y-%m-%d"),
+                "n_daylight": int(len(a_dl)),
+                "sum_fc": float(f_dl.sum()),
+                "sum_sim": float(a_dl.sum()),
+                "denom": max(float(a_dl.sum()), float(f_dl.sum())),
+                "abs_err_sum": abs_sum,
+                "ss_res": ss_res,
+                "ss_tot": ss_tot,
+                "wc_kwh": wc_kwh,
+                "fc_comp_kwh": float(pred[actual.notna()].sum()) if is_today_live else f_kwh,
+                "sim_kwh": a_kwh,
+                "m": m,
+                "m_fmt": fmt_acc(m),
+            }
         m_fmt = fmt_acc(m)
-        peak_diff = f_peak - a_peak
+        peak_diff = (f_peak - a_peak) if pd.notna(a_peak) else float("nan")
         f_comp_kwh = float(pred[actual.notna()].sum()) if is_today_live else f_kwh
-        energy_diff = f_comp_kwh - a_kwh
+        energy_diff = (f_comp_kwh - a_kwh) if pd.notna(a_kwh) else float("nan")
+        resid_diff = (wc_kwh - a_kwh) if (pd.notna(wc_kwh) and pd.notna(a_kwh)) else float("nan")
 
         c1, c2, c3, c4, c5 = st.columns(5)
         with c1:
             kpi(m_fmt["accuracy"],
-                f"Accuracy (00:00–{last_hr:02d}:00)" if is_today_live else "24-Hour Accuracy",
-                f"MAPE {m_fmt['mape']}", "#44556F", GREEN)
+                f"Preliminary Accuracy (to {last_hr:02d}:00)" if is_today_live else "24-Hour Accuracy",
+                f"MAPE {m_fmt['mape']} ({m['mape_valid_hours']} valid hrs)", "#44556F", GREEN)
         with c2:
-            kpi(f"{f_kwh:,.2f} kWh", "24h Forecast Energy",
-                f"{energy_diff:+,.2f} kWh vs actual" + (f" (to {last_hr:02d}:00)" if is_today_live else ""),
-                GREEN if abs(energy_diff) < 350 else ORANGE, BLUE)
+            kpi(f"{f_kwh:,.2f} kWh", "Day-Ahead Forecast Energy",
+                (f"{energy_diff:+,.2f} kWh vs Sim. PV" + (f" (to {last_hr:02d}:00)" if is_today_live else "")) if pd.notna(energy_diff) else "N/A",
+                GREEN if (pd.notna(energy_diff) and abs(energy_diff) < 350) else ORANGE, BLUE)
         with c3:
-            kpi(f"{f_peak:,.2f} kW", "Forecast Peak", f"{peak_diff:+.2f} kW vs actual",
-                GREEN if abs(peak_diff) < 75 else ORANGE, BLUE)
+            kpi(f"{wc_kwh:,.2f} kWh" if pd.notna(wc_kwh) else "N/A",
+                "Weather-Corrected Forecast" + (f" (to {last_hr:02d}:00)" if is_today_live else ""),
+                f"Residual: {resid_diff:+,.2f} kWh" if pd.notna(resid_diff) else "N/A",
+                GREEN if (pd.notna(resid_diff) and abs(resid_diff) < 250) else ORANGE, GREEN)
         with c4:
             kpi(m_fmt["mae"],
-                f"MAE (00:00–{last_hr:02d}:00)" if is_today_live else "24-Hour MAE",
+                f"Preliminary MAE (to {last_hr:02d}:00)" if is_today_live else "24-Hour MAE",
                 f"RMSE {m_fmt['rmse']} · R² {m_fmt['r2']}", "#6B7C99", BLUE)
         with c5:
-            kpi(f"{a_kwh:,.2f} kWh",
-                f"Actual Energy (to {last_hr:02d}:00)" if is_today_live else "Actual Energy (24h)",
-                f"Peak {a_peak:,.2f} kW", "#6B7C99", "#44556F")
+            kpi(f"{a_kwh:,.2f} kWh" if pd.notna(a_kwh) else "N/A",
+                f"Simulated PV Energy (to {last_hr:02d}:00)" if is_today_live else "Simulated PV Production (24h)",
+                f"Peak {a_peak:,.2f} kW (Simulated)" if pd.notna(a_peak) else "N/A", "#6B7C99", "#44556F")
 
         diag = sc.diagnose_deviation(
             actual.values, pred.values,
@@ -777,6 +952,8 @@ def page_verification(ctx):
             target_date=target_day,
             entry=entry,
             dust_thr=ctx.dust_thr,
+            weather_corrected_kw=wc_pred.values if wc_pred is not None else None,
+            is_preliminary=is_today_live,
         )
         w_note = diag.get("weather_note", "")
         w_note_html = (
@@ -785,19 +962,25 @@ def page_verification(ctx):
             f'<b style="color:#1C2F5E;">Observed Weather Impact:</b> &nbsp;{w_note}</div>'
             if w_note else ""
         )
+        diag_header = (
+            "Preliminary Verification & Diagnostics (In-Progress Day) — Weather Error vs. PV Performance"
+            if is_today_live
+            else "Post-Day Verification & Diagnostics — Weather Error vs. PV Performance"
+        )
         with st.container(key="card_diag"):
             st.markdown(
                 f'<div style="border-left:4px solid {diag["color"]};padding:.25rem 0 .25rem .85rem;">'
                 f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.8rem 1.2rem;">'
                 f'<div style="flex:1;min-width:320px;">'
                 f'<div style="font-size:.84rem;font-weight:700;color:#6B7C99;text-transform:uppercase;letter-spacing:.05em;margin-bottom:.45rem;">'
-                f'Post-Day Diagnostic Engine — Weather Error vs. PV Performance</div>'
+                f'{diag_header}</div>'
                 f'<div style="font-size:1.16rem;font-weight:700;color:{diag["color"]};line-height:1.35;margin-bottom:.4rem;">'
                 f'{diag["icon"]} &nbsp;{diag["status"]} &nbsp;·&nbsp; '
                 f'<span style="font-size:.95rem;color:#2B3A55;font-weight:600;">{diag["diagnosis"]}</span></div>'
                 f'<div style="font-size:.90rem;color:#44556F;line-height:1.55;">{diag["cause"]} '
-                f'<span style="color:#6B7C99;">(Power Dev: <b style="color:#2B3A55;">{diag["power_dev_pct"]:.2f}%</b> · '
-                f'Irradiance Dev: <b style="color:#2B3A55;">{diag["weather_err_pct"]:.2f}%</b>)</span></div>'
+                f'<span style="color:#6B7C99;">(Total Dev: <b style="color:#2B3A55;">{diag["power_dev_pct"]:.2f}%</b> · '
+                f'Weather Error: <b style="color:#2B3A55;">{diag["weather_err_pct"]:.2f}%</b> · '
+                f'Residual Dev: <b style="color:#2B3A55;">{diag.get("residual_dev_pct", 0.0):.2f}%</b>)</span></div>'
                 f'</div>'
                 f'<div style="text-align:right;flex-shrink:0;">'
                 f'<span class="badge" style="background:{diag["color"]}18;color:{diag["color"]};border:1.5px solid {diag["color"]};'
@@ -815,58 +998,66 @@ def page_verification(ctx):
             v_ch1, v_ch2 = st.columns([3.4, 1.0], vertical_alignment="center")
             with v_ch1:
                 if is_today_live:
-                    card_title(f"24-Hour Hourly Profile — 24h Forecast vs Live Actual up to {last_hr:02d}:00 ({fmt_day(target_day)})")
+                    card_title(f"24-Hour Hourly Profile — Preliminary Verification up to {last_hr:02d}:00 ({fmt_day(target_day)})")
                 else:
-                    card_title(f"24-Hour Hourly Profile — Forecast vs Actual ({fmt_day(target_day)})")
+                    card_title(f"24-Hour Hourly Profile — Forecast vs Weather-Corrected vs Simulated PV ({fmt_day(target_day)})")
             with v_ch2:
                 ver_chart = chart_selector("ver_chart_mode", VER_CHART_MODES)
-            show(fig_hourly_compare(idx, pred, actual, target_day, chart_type=ver_chart, entry=entry))
+            show(fig_hourly_compare(idx, pred, actual, target_day, chart_type=ver_chart, entry=entry, weather_corrected=wc_pred))
 
         with st.container(key="card_table"):
             t_ch1, t_ch2 = st.columns([3.4, 1.0], vertical_alignment="center")
             with t_ch1:
                 if is_today_live:
-                    card_title(f"24-Hour Hourly Breakdown — {fmt_day(target_day)} (24h Forecast · Live Actual up to {last_hr:02d}:00)")
+                    card_title(f"Hourly Comparison Table — {fmt_day(target_day)} (Preliminary Verification · Future hours shown as N/A)")
                 else:
-                    card_title(f"24-Hour Hourly Breakdown — {fmt_day(target_day)} (Forecast vs Actual)")
+                    card_title(f"Hourly Comparison Table — {fmt_day(target_day)} (Forecast vs Weather-Corrected vs Simulated PV)")
             with t_ch2:
                 more_details = st.toggle("More details", value=False, key="ver_more_details")
+
+            def _opt_arr(key):
+                raw = entry.get(key)
+                if raw is None:
+                    return [np.nan] * 24
+                return [float(v) if v is not None and pd.notna(v) else np.nan for v in list(raw)[:24]]
+
             tbl_data = {
                 "Hour": idx.strftime("%H:00"),
-                "Forecast (kW)": pred.values,
-                "Actual (kW)": actual.values,
-                "Error (kW)": resid.values,
-                "Forecast Irradiance (W/m²)": np.asarray(entry["forecast_irr"], dtype=float),
-                "Actual Irradiance (W/m²)": np.asarray(entry["actual_irr"], dtype=float),
-                "Forecast Temp (°C)": np.asarray(entry["forecast_temp"], dtype=float),
-                "Actual Temp (°C)": np.asarray(entry["actual_temp"], dtype=float),
+                "Forecast (kW)": _fmt_series_display(pred.values, 2),
+                "Weather-Corrected (kW)": _fmt_series_display(wc_pred.values if wc_pred is not None else [np.nan] * 24, 2),
+                "Simulated PV Production (kW)": _fmt_series_display(actual.values, 2),
+                "Error (kW)": _fmt_series_display(resid.values, 2),
+                "Forecast Irradiance (W/m²)": _fmt_series_display(_opt_arr("forecast_irr"), 0),
+                "Observed Irradiance (W/m²)": _fmt_series_display(_opt_arr("actual_irr"), 0),
+                "Forecast Temp (°C)": _fmt_series_display(_opt_arr("forecast_temp"), 1),
+                "Observed Temp (°C)": _fmt_series_display(_opt_arr("actual_temp"), 1),
             }
             if more_details:
-                tbl_data["Forecast Cloud (%)"] = np.asarray(entry.get("forecast_cloud") or [np.nan] * 24, dtype=float)
-                tbl_data["Actual Cloud (%)"] = np.asarray(entry.get("actual_cloud") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Humidity (%)"] = np.asarray(entry.get("forecast_humidity") or [np.nan] * 24, dtype=float)
-                tbl_data["Actual Humidity (%)"] = np.asarray(entry.get("actual_humidity") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Wind (m/s)"] = np.asarray(entry.get("forecast_wind") or [np.nan] * 24, dtype=float)
-                tbl_data["Actual Wind (m/s)"] = np.asarray(entry.get("actual_wind") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Dust (AOD)"] = np.asarray(entry.get("forecast_dust") or [np.nan] * 24, dtype=float)
-                tbl_data["Actual Dust (AOD)"] = np.asarray(entry.get("actual_dust") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Rain Prob (%)"] = np.asarray(entry.get("forecast_rain_prob") or [0.0] * 24, dtype=float)
-                tbl_data["Actual Rain (mm)"] = np.asarray(entry.get("actual_rain_mm") or [0.0] * 24, dtype=float)
+                tbl_data["Forecast Cloud (%)"] = _fmt_series_display(_opt_arr("forecast_cloud"), 0)
+                tbl_data["Observed Cloud (%)"] = _fmt_series_display(_opt_arr("actual_cloud"), 0)
+                tbl_data["Forecast Humidity (%)"] = _fmt_series_display(_opt_arr("forecast_humidity"), 0)
+                tbl_data["Observed Humidity (%)"] = _fmt_series_display(_opt_arr("actual_humidity"), 0)
+                tbl_data["Forecast Wind 2m (m/s)"] = _fmt_series_display(_opt_arr("forecast_wind"), 2)
+                tbl_data["Observed Wind 2m (m/s)"] = _fmt_series_display(_opt_arr("actual_wind"), 2)
+                tbl_data["Forecast AOD (550nm)"] = _fmt_series_display(_opt_arr("forecast_dust"), 2)
+                tbl_data["Observed AOD (550nm)"] = _fmt_series_display(_opt_arr("actual_dust"), 2)
+                tbl_data["Forecast Precip. Prob. (%)"] = _fmt_series_display(_opt_arr("forecast_rain_prob"), 0)
+                tbl_data["Observed Precip. (mm)"] = _fmt_series_display(_opt_arr("actual_rain_mm"), 2)
             tbl = pd.DataFrame(tbl_data)
             st.dataframe(tbl, width="stretch", hide_index=True, height=280)
     else:
         c1, c2, c3 = st.columns(3)
         with c1:
-            kpi(f"{f_kwh:,.2f} kWh", "24h Forecast Energy", f"Issued {issued_day:%Y-%m-%d}", "#44556F", BLUE)
+            kpi(f"{f_kwh:,.2f} kWh", "Day-Ahead Forecast Energy", f"Issued {issued_day:%Y-%m-%d}", "#44556F", BLUE)
         with c2:
             kpi(f"{f_peak:,.2f} kW", "Forecast Peak", "Day-ahead peak", "#44556F", BLUE)
         with c3:
-            kpi("Forecast Only", "Upcoming Day", "Actual starts live when day begins", ORANGE, ORANGE)
+            kpi("Verification Pending", "Upcoming Day", "Simulated PV Production not available yet (N/A)", ORANGE, ORANGE)
 
         with st.container(key="card_hourly"):
             v_ch1, v_ch2 = st.columns([3.4, 1.0], vertical_alignment="center")
             with v_ch1:
-                card_title(f"24-Hour Hourly Profile — Saved Forecast Only ({fmt_day(target_day)})")
+                card_title(f"24-Hour Hourly Profile — Day-Ahead Forecast Only ({fmt_day(target_day)})")
             with v_ch2:
                 ver_chart = chart_selector("ver_chart_mode", VER_CHART_MODES)
             show(fig_hourly_compare(idx, pred, None, target_day, chart_type=ver_chart, entry=entry))
@@ -874,21 +1065,23 @@ def page_verification(ctx):
         with st.container(key="card_table"):
             t_ch1, t_ch2 = st.columns([3.4, 1.0], vertical_alignment="center")
             with t_ch1:
-                card_title(f"24-Hour Hourly Breakdown — {fmt_day(target_day)} (Forecast Only — Upcoming Day)")
+                card_title(f"Hourly Comparison Table — {fmt_day(target_day)} (Upcoming Day — Production N/A)")
             with t_ch2:
                 more_details = st.toggle("More details", value=False, key="ver_more_details")
             tbl_data = {
                 "Hour": idx.strftime("%H:00"),
-                "Forecast (kW)": pred.values,
-                "Forecast Irradiance (W/m²)": np.asarray(entry["forecast_irr"], dtype=float),
-                "Forecast Temp (°C)": np.asarray(entry["forecast_temp"], dtype=float),
+                "Forecast (kW)": _fmt_series_display(pred.values, 2),
+                "Weather-Corrected (kW)": ["N/A"] * 24,
+                "Simulated PV Production (kW)": ["N/A"] * 24,
+                "Forecast Irradiance (W/m²)": _fmt_series_display(entry["forecast_irr"], 0),
+                "Forecast Temp (°C)": _fmt_series_display(entry["forecast_temp"], 1),
             }
             if more_details:
-                tbl_data["Forecast Cloud (%)"] = np.asarray(entry.get("forecast_cloud") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Humidity (%)"] = np.asarray(entry.get("forecast_humidity") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Wind (m/s)"] = np.asarray(entry.get("forecast_wind") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Dust (AOD)"] = np.asarray(entry.get("forecast_dust") or [np.nan] * 24, dtype=float)
-                tbl_data["Forecast Rain Prob (%)"] = np.asarray(entry.get("forecast_rain_prob") or [0.0] * 24, dtype=float)
+                tbl_data["Forecast Cloud (%)"] = _fmt_series_display(entry.get("forecast_cloud") or [np.nan] * 24, 0)
+                tbl_data["Forecast Humidity (%)"] = _fmt_series_display(entry.get("forecast_humidity") or [np.nan] * 24, 0)
+                tbl_data["Forecast Wind 2m (m/s)"] = _fmt_series_display(entry.get("forecast_wind") or [np.nan] * 24, 2)
+                tbl_data["Forecast AOD (550nm)"] = _fmt_series_display(entry.get("forecast_dust") or [np.nan] * 24, 2)
+                tbl_data["Forecast Precip. Prob. (%)"] = _fmt_series_display(entry.get("forecast_rain_prob") or [0.0] * 24, 0)
             tbl = pd.DataFrame(tbl_data)
             st.dataframe(tbl, width="stretch", hide_index=True, height=280)
 
@@ -898,60 +1091,70 @@ def page_verification(ctx):
             card_title("Sequential Verification Log")
         with s_ch2:
             seq_more = st.toggle("More details", value=False, key="ver_seq_more_details")
+
+        def _fnum(v, dec=2, na="N/A"):
+            return f"{float(v):.{dec}f}" if (v is not None and pd.notna(v) and np.isfinite(v)) else na
+
         log_rows = []
         for t_str in ver_dates:
             e = verified[t_str]
             t_ts = pd.Timestamp(e["target_date"])
             p_s = pd.Series(np.asarray(e["forecast_kw"], dtype=float))
             if e.get("actual_kw") is not None:
-                a_s = pd.Series(np.asarray(e["actual_kw"], dtype=float))
+                a_s = pd.Series(np.asarray([v if v is not None else np.nan for v in e["actual_kw"]], dtype=float))
                 a_clean = a_s.dropna()
+                wc_s = sc.compute_weather_corrected_forecast(ctx.model, ctx.meta["features"], e, clim, t_ts)
+                wc_clean = wc_s.dropna() if wc_s is not None else pd.Series(dtype=float)
                 em = sc.metrics(a_s, p_s, ctx.cap)
                 last_h = int(e.get("last_actual_hour", 23))
                 status_str = (
-                    f"Live Today (24h Forecast · Actual up to {last_h:02d}:00)"
+                    f"Preliminary Verification (up to {last_h:02d}:00)"
                     if t_ts == ctx.today
-                    else "Completed (24h Forecast vs Actual)"
+                    else "Completed (Final Verification)"
                 )
                 if e.get("maintenance_info"):
                     m_inf = e["maintenance_info"]
+                    m_lbl = sc.maint_type_label(m_inf)
                     m_w = "24h" if m_inf.get("all_day", True) else sc.format_maint_window(m_inf)
                     m_sym = "✔" if m_inf.get("completed", False) else "🛠"
-                    status_str += f" · {m_sym} Maintenance ({m_w})"
+                    status_str += f" · {m_sym} {m_lbl} ({m_w})"
                 row_item = {
                     "Date": e["target_date"],
                     "Forecast Issued": e["issued_date"],
                     "Status": status_str,
-                    "Forecast Energy (kWh)": float(p_s.sum()),
-                    "Actual Energy (kWh)": float(a_clean.sum()) if len(a_clean) else np.nan,
-                    "Forecast Peak (kW)": float(p_s.max()),
-                    "Actual Peak (kW)": float(a_clean.max()) if len(a_clean) else np.nan,
-                    "Accuracy (%)": round(float(em["accuracy"]), 2),
-                    "MAE (kW)": round(float(em["mae"]), 2),
-                    "RMSE (kW)": round(float(em["rmse"]), 2),
-                    "MAPE (%)": round(float(em["mape"]), 2),
-                    "R²": round(float(em["r2"]), 4),
+                    "Forecast Energy (kWh)": _fnum(p_s.sum(), 2),
+                    "Weather-Corrected (kWh)": _fnum(wc_clean.sum() if len(wc_clean) else np.nan, 2),
+                    "Simulated PV Energy (kWh)": _fnum(a_clean.sum() if len(a_clean) else np.nan, 2),
+                    "Forecast Peak (kW)": _fnum(p_s.max(), 2),
+                    "Simulated PV Peak (kW)": _fnum(a_clean.max() if len(a_clean) else np.nan, 2),
+                    "Accuracy (%)": _fnum(em["accuracy"], 2),
+                    "MAE (kW)": _fnum(em["mae"], 2),
+                    "RMSE (kW)": _fnum(em["rmse"], 2),
+                    "MAPE (%)": _fnum(em["mape"], 2),
+                    "R²": _fnum(em["r2"], 4),
                 }
             else:
-                st_f = "Forecast Only (Upcoming Day — Actual starts when day begins)"
+                st_f = "Verification Pending (Upcoming Day)"
                 if e.get("maintenance_info"):
                     m_inf = e["maintenance_info"]
+                    m_lbl = sc.maint_type_label(m_inf)
                     m_w = "24h" if m_inf.get("all_day", True) else sc.format_maint_window(m_inf)
                     m_sym = "✔" if m_inf.get("completed", False) else "🛠"
-                    st_f += f" · {m_sym} Maintenance ({m_w})"
+                    st_f += f" · {m_sym} {m_lbl} ({m_w})"
                 row_item = {
                     "Date": e["target_date"],
                     "Forecast Issued": e["issued_date"],
                     "Status": st_f,
-                    "Forecast Energy (kWh)": float(p_s.sum()),
-                    "Actual Energy (kWh)": np.nan,
-                    "Forecast Peak (kW)": float(p_s.max()),
-                    "Actual Peak (kW)": np.nan,
-                    "Accuracy (%)": np.nan,
-                    "MAE (kW)": np.nan,
-                    "RMSE (kW)": np.nan,
-                    "MAPE (%)": np.nan,
-                    "R²": np.nan,
+                    "Forecast Energy (kWh)": _fnum(p_s.sum(), 2),
+                    "Weather-Corrected (kWh)": "Pending",
+                    "Simulated PV Energy (kWh)": "Pending",
+                    "Forecast Peak (kW)": _fnum(p_s.max(), 2),
+                    "Simulated PV Peak (kW)": "Pending",
+                    "Accuracy (%)": "N/A",
+                    "MAE (kW)": "N/A",
+                    "RMSE (kW)": "N/A",
+                    "MAPE (%)": "N/A",
+                    "R²": "N/A",
                 }
             if seq_more:
                 fc_cld = np.asarray(e.get("forecast_cloud") or [np.nan] * 24, dtype=float)
@@ -959,30 +1162,93 @@ def page_verification(ctx):
                 fc_wnd = np.asarray(e.get("forecast_wind") or [np.nan] * 24, dtype=float)
                 fc_dst = np.asarray(e.get("forecast_dust") or [np.nan] * 24, dtype=float)
                 fc_rnp = np.asarray(e.get("forecast_rain_prob") or [0.0] * 24, dtype=float)
-                row_item["Forecast Cloud (%)"] = float(np.nanmean(fc_cld)) if np.any(~np.isnan(fc_cld)) else np.nan
-                row_item["Forecast Humidity (%)"] = float(np.nanmean(fc_hum)) if np.any(~np.isnan(fc_hum)) else np.nan
-                row_item["Forecast Wind (m/s)"] = float(np.nanmean(fc_wnd)) if np.any(~np.isnan(fc_wnd)) else np.nan
-                row_item["Forecast Dust (AOD)"] = float(np.nanmean(fc_dst)) if np.any(~np.isnan(fc_dst)) else np.nan
-                row_item["Forecast Rain Prob (%)"] = float(np.nanmax(fc_rnp)) if np.any(~np.isnan(fc_rnp)) else 0.0
+                row_item["Forecast Cloud (%)"] = _fnum(np.nanmean(fc_cld) if np.any(~np.isnan(fc_cld)) else np.nan, 1)
+                row_item["Forecast Humidity (%)"] = _fnum(np.nanmean(fc_hum) if np.any(~np.isnan(fc_hum)) else np.nan, 1)
+                row_item["Forecast Wind 2m (m/s)"] = _fnum(np.nanmean(fc_wnd) if np.any(~np.isnan(fc_wnd)) else np.nan, 2)
+                row_item["Forecast AOD (550nm)"] = _fnum(np.nanmean(fc_dst) if np.any(~np.isnan(fc_dst)) else np.nan, 2)
+                row_item["Forecast Precip. Prob. (%)"] = _fnum(np.nanmax(fc_rnp) if np.any(~np.isnan(fc_rnp)) else 0.0, 0)
                 if e.get("actual_kw") is not None:
-                    ac_cld = np.asarray(e.get("actual_cloud") or [np.nan] * 24, dtype=float)
-                    ac_hum = np.asarray(e.get("actual_humidity") or [np.nan] * 24, dtype=float)
-                    ac_wnd = np.asarray(e.get("actual_wind") or [np.nan] * 24, dtype=float)
-                    ac_dst = np.asarray(e.get("actual_dust") or [np.nan] * 24, dtype=float)
-                    ac_rnm = np.asarray(e.get("actual_rain_mm") or [0.0] * 24, dtype=float)
-                    row_item["Actual Cloud (%)"] = float(np.nanmean(ac_cld)) if np.any(~np.isnan(ac_cld)) else np.nan
-                    row_item["Actual Humidity (%)"] = float(np.nanmean(ac_hum)) if np.any(~np.isnan(ac_hum)) else np.nan
-                    row_item["Actual Wind (m/s)"] = float(np.nanmean(ac_wnd)) if np.any(~np.isnan(ac_wnd)) else np.nan
-                    row_item["Actual Dust (AOD)"] = float(np.nanmean(ac_dst)) if np.any(~np.isnan(ac_dst)) else np.nan
-                    row_item["Actual Rain (mm)"] = round(float(np.nansum(ac_rnm)), 2) if np.any(~np.isnan(ac_rnm)) else 0.0
+                    ac_cld = np.asarray([v if v is not None else np.nan for v in (e.get("actual_cloud") or [np.nan] * 24)], dtype=float)
+                    ac_hum = np.asarray([v if v is not None else np.nan for v in (e.get("actual_humidity") or [np.nan] * 24)], dtype=float)
+                    ac_wnd = np.asarray([v if v is not None else np.nan for v in (e.get("actual_wind") or [np.nan] * 24)], dtype=float)
+                    ac_dst = np.asarray([v if v is not None else np.nan for v in (e.get("actual_dust") or [np.nan] * 24)], dtype=float)
+                    ac_rnm = np.asarray([v if v is not None else np.nan for v in (e.get("actual_rain_mm") or [np.nan] * 24)], dtype=float)
+                    row_item["Observed Cloud (%)"] = _fnum(np.nanmean(ac_cld) if np.any(~np.isnan(ac_cld)) else np.nan, 1)
+                    row_item["Observed Humidity (%)"] = _fnum(np.nanmean(ac_hum) if np.any(~np.isnan(ac_hum)) else np.nan, 1)
+                    row_item["Observed Wind 2m (m/s)"] = _fnum(np.nanmean(ac_wnd) if np.any(~np.isnan(ac_wnd)) else np.nan, 2)
+                    row_item["Observed AOD (550nm)"] = _fnum(np.nanmean(ac_dst) if np.any(~np.isnan(ac_dst)) else np.nan, 2)
+                    row_item["Observed Precip. (mm)"] = _fnum(np.nansum(ac_rnm) if np.any(~np.isnan(ac_rnm)) else np.nan, 2)
                 else:
-                    row_item["Actual Cloud (%)"] = np.nan
-                    row_item["Actual Humidity (%)"] = np.nan
-                    row_item["Actual Wind (m/s)"] = np.nan
-                    row_item["Actual Dust (AOD)"] = np.nan
-                    row_item["Actual Rain (mm)"] = np.nan
+                    row_item["Observed Cloud (%)"] = "N/A"
+                    row_item["Observed Humidity (%)"] = "N/A"
+                    row_item["Observed Wind 2m (m/s)"] = "N/A"
+                    row_item["Observed AOD (550nm)"] = "N/A"
+                    row_item["Observed Precip. (mm)"] = "N/A"
             log_rows.append(row_item)
         st.dataframe(pd.DataFrame(log_rows), width="stretch", hide_index=True)
+
+    with st.expander("Metric Definitions & Verification Methodology", expanded=False):
+        daylight_note = f", {ver_m['daylight_hours']} active hours for selected day" if ver_m is not None else ""
+        mape_thr = ver_m["mape_threshold_kw"] if ver_m is not None else round(0.05 * float(ctx.cap), 1)
+        mape_note = f", {ver_m['mape_valid_hours']} valid hours for selected day" if ver_m is not None else ""
+        st.markdown(
+            f"- **Production Data Type**: All plant output values represent **Simulated PV Production** from a physical `pvlib` model for a virtual **{ctx.cap:,.0f} kWp** solar plant (not physically measured SCADA data).\n"
+            f"- **Accuracy (%)**: Computed strictly over active daylight hours (`Simulated PV > 0` or `Forecast > 0`{daylight_note}) as `max(0, 100 × (1 − Σ|Sim − Fcst| / max(ΣSim, ΣFcst)))`.\n"
+            f"- **MAPE (%)**: Computed strictly over valid non-zero daytime hours where `Simulated PV ≥ 5%` of rated capacity (`≥ {mape_thr:.0f} kW`{mape_note}) to avoid division-by-zero distortion at dawn/dusk (`N/A` if no hour meets threshold).\n"
+            f"- **Weather-Corrected Forecast**: Re-runs the XGBoost model using observed hourly weather to separate **Weather Forecast Error** (`Day-Ahead Forecast − Weather-Corrected`) from **Residual Performance Difference** (`Weather-Corrected − Simulated PV`)."
+        )
+        show_calc = st.toggle("More details (step-by-step calculation with selected day's values)", value=False, key="ver_method_more")
+        if show_calc:
+            if ver_calc is None or ver_calc["n_daylight"] == 0 or ver_calc["denom"] <= 0:
+                st.info("Not enough active daylight generation data yet for the selected date to display a step-by-step numerical breakdown (available once daylight hours occur).")
+            else:
+                vc = ver_calc
+                vm = vc["m"]
+                vf = vc["m_fmt"]
+                err_ratio_pct = (vc["abs_err_sum"] / vc["denom"]) * 100.0
+                mape_line = (
+                    f"- **MAPE (%)** *(over {vm['mape_valid_hours']} valid hours with Simulated PV ≥ {vm['mape_threshold_kw']:.0f} kW)*: "
+                    f"`mean(|Sim − Fcst| / Sim) × 100%` = **`{vf['mape']}`**"
+                    if pd.notna(vm["mape"])
+                    else f"- **MAPE (%)**: `N/A` (no hour reached the ≥ `{vm['mape_threshold_kw']:.0f} kW` threshold yet)"
+                )
+                r2_line = (
+                    f"- **R²**: `1 − (SS_res / SS_tot)` = `1 − ({vc['ss_res']:,.1f} / {vc['ss_tot']:,.1f})` = **`{vf['r2']}`**"
+                    if pd.notna(vm["r2"]) and vc["ss_tot"] > 0
+                    else "- **R²**: `N/A` (insufficient variance across active hours yet)"
+                )
+                wc_section = ""
+                if pd.notna(vc["wc_kwh"]) and pd.notna(vc["sim_kwh"]):
+                    w_diff = vc["fc_comp_kwh"] - vc["wc_kwh"]
+                    r_diff = vc["wc_kwh"] - vc["sim_kwh"]
+                    wc_section = (
+                        f"\n\n**3. Weather-Corrected Decomposition ({vc['date']}):**\n"
+                        f"- **Day-Ahead Forecast (compared hours)**: `{vc['fc_comp_kwh']:,.2f} kWh`\n"
+                        f"- **Weather-Corrected Forecast** *(XGBoost on observed weather)*: `{vc['wc_kwh']:,.2f} kWh` "
+                        f"→ **Weather Forecast Difference** (`Fcst − Weather-Corr`) = **`{w_diff:+,.2f} kWh`**\n"
+                        f"- **Simulated PV Production** *(`pvlib` on observed weather)*: `{vc['sim_kwh']:,.2f} kWh` "
+                        f"→ **Residual Performance Difference** (`Weather-Corr − Sim PV`) = **`{r_diff:+,.2f} kWh`**"
+                    )
+                st.markdown(
+                    f"---\n"
+                    f"#### Step-by-Step Numerical Breakdown — `{vc['date']}`\n\n"
+                    f"**1. Given Data (Active Daylight Hours):**\n"
+                    f"- Active daylight hours (`N`, where `Simulated PV > 0` or `Forecast > 0`): **`{vc['n_daylight']}` hours**\n"
+                    f"- Valid non-zero hours for MAPE (`Simulated PV ≥ {vm['mape_threshold_kw']:.0f} kW`): **`{vm['mape_valid_hours']}` hours**\n"
+                    f"- `Σ Forecast` = **`{vc['sum_fc']:,.2f} kWh`**\n"
+                    f"- `Σ Simulated PV` = **`{vc['sum_sim']:,.2f} kWh`**\n"
+                    f"- `max(Σ Sim, Σ Fcst)` = **`{vc['denom']:,.2f} kWh`**\n"
+                    f"- `Σ |Sim − Fcst|` = **`{vc['abs_err_sum']:,.2f} kWh`**\n"
+                    f"- `SS_res = Σ (Sim − Fcst)²` = **`{vc['ss_res']:,.1f}`** · `SS_tot = Σ (Sim − mean(Sim))²` = **`{vc['ss_tot']:,.1f}`**\n\n"
+                    f"**2. Metric Calculations:**\n"
+                    f"- **Accuracy (%)**: `max(0, 100 × (1 − {vc['abs_err_sum']:,.2f} / {vc['denom']:,.2f}))` "
+                    f"= `100 − {err_ratio_pct:.2f}%` = **`{vf['accuracy']}`**\n"
+                    f"- **MAE (kW)**: `Σ |Sim − Fcst| / N` = `{vc['abs_err_sum']:,.2f} / {vc['n_daylight']}` = **`{vf['mae']}`**\n"
+                    f"- **RMSE (kW)**: `√(SS_res / N)` = `√({vc['ss_res']:,.1f} / {vc['n_daylight']})` = **`{vf['rmse']}`**\n"
+                    f"{mape_line}\n"
+                    f"{r2_line}"
+                    f"{wc_section}"
+                )
 
 
 def page_alerts(ctx):
@@ -1074,18 +1340,18 @@ def page_alerts(ctx):
             day_alerts["Type"].iloc[0] if len(day_alerts) else "All clear",
             ORANGE if len(day_alerts) else GREEN, ORANGE if len(day_alerts) else GREEN)
     with c2:
-        kpi(f"{soiling_day['cleanliness_pct']:.1f} %", "Panel Cleanliness",
-            f"-{soiling_day['loss_pct']:.1f}% dust ({soiling_day['level']})" if soiling_day["loss_pct"] > 0 else "Clean Panels (0.0% dust loss)",
+        kpi(f"{soiling_day['cleanliness_pct']:.1f} %", "Estimated Panel Cleanliness",
+            f"-{soiling_day['loss_pct']:.1f}% estimated soiling loss ({soiling_day['level']})" if soiling_day["loss_pct"] > 0 else "0.0% estimated soiling loss",
             soil_col, soil_col)
     with c3:
         max_t = float(day_row_df.loc[day, "Max Temp"]) if pd.notna(day_row_df.loc[day, "Max Temp"]) else np.nan
-        kpi(f"{max_t:.2f} °C" if pd.notna(max_t) else "—", "Max Temperature",
-            "Heat Alert >= 45°C" if pd.notna(max_t) and max_t >= sc.HEAT_ALERT_C else ("Normal thermal range" if pd.notna(max_t) else "Future date (weather pending)"),
+        kpi(f"{max_t:.2f} °C" if pd.notna(max_t) else "N/A", "Max Temperature",
+            f"Heat Alert >= {sc.HEAT_ALERT_C:.0f}°C" if pd.notna(max_t) and max_t >= sc.HEAT_ALERT_C else ("Normal thermal range" if pd.notna(max_t) else "Future date (weather pending)"),
             RED if pd.notna(max_t) and max_t >= sc.HEAT_ALERT_C else GREEN, BLUE)
     with c4:
         dust_val = float(day_row_df.loc[day, "Mean Dust"]) if pd.notna(day_row_df.loc[day, "Mean Dust"]) else np.nan
-        kpi(f"{dust_val:.2f}" if pd.notna(dust_val) else "—", "Dust Index (AOD)",
-            f"Dust Alert >= {ctx.dust_thr:.2f}" if pd.notna(dust_val) and dust_val >= ctx.dust_thr else ("Normal aerosol level" if pd.notna(dust_val) else "Future date (weather pending)"),
+        kpi(f"{dust_val:.2f}" if pd.notna(dust_val) else "N/A", "Atmospheric AOD (550 nm)",
+            f"Elevated AOD >= {ctx.dust_thr:.2f} (airborne proxy)" if pd.notna(dust_val) and dust_val >= ctx.dust_thr else ("Airborne proxy · not direct panel dust" if pd.notna(dust_val) else "Future date (weather pending)"),
             ORANGE if pd.notna(dust_val) and dust_val >= ctx.dust_thr else GREEN, BLUE)
 
     with st.container(key="card_table"):
@@ -1097,15 +1363,38 @@ def page_alerts(ctx):
         else:
             for _, a in day_alerts.iterrows():
                 color = ORANGE if a["Severity"] == "Warning" else BLUE
-                icon = "🛠" if "Maintenance" in a["Type"] else ("⚠" if a["Severity"] == "Warning" else "ℹ")
+                icon = "🛠" if ("Maintenance" in a["Type"] or "Cleaning" in a["Type"]) else ("⚠" if a["Severity"] == "Warning" else "ℹ")
                 st.markdown(f'<div class="alert-item"><span class="ic" style="color:{color}">{icon}</span>'
                             f'<span class="tx"><span class="tt" style="color:{color}">{a["Type"]} ({a["Severity"]})</span><br>'
                             f'{a["Details"]}</span></div>', unsafe_allow_html=True)
 
     with st.container(key="card_maint"):
-        card_title("PV System Maintenance Scheduler")
-        r1_d, r1_mode, r1_sh, r1_sm, r1_eh, r1_em = st.columns(
-            [1.15, 1.65, 0.65, 0.65, 0.65, 0.65], vertical_alignment="bottom"
+        card_title("PV System Maintenance & Panel Cleaning Scheduler")
+        if "maint_feedback" in st.session_state:
+            fb_kind, fb_msg = st.session_state.pop("maint_feedback")
+            getattr(st, fb_kind)(fb_msg)
+
+        # Optimal maintenance timing recommendations (minimizing solar energy production loss)
+        opt_win = sc.suggest_optimal_maintenance_windows(pred_tmw)
+        if opt_win is not None:
+            st.markdown(
+                f'<div style="background:#EEF4FC;border:1px solid {BORDER};border-left:4px solid {GREEN};'
+                f'padding:.75rem 1rem;border-radius:3px;margin-bottom:.9rem;">'
+                f'<div style="font-size:.86rem;font-weight:700;color:{NAVY};margin-bottom:.3rem;">'
+                f'Recommended Optimal Maintenance Windows (Minimum Energy Loss · Based on Tomorrow\'s Forecast)</div>'
+                f'<div style="font-size:.86rem;color:#2B3A55;line-height:1.55;">'
+                f'• <b style="color:{GREEN};">Best Zero-Loss Off-Peak Window:</b> <b>{opt_win["off_peak_label"]}</b> '
+                f'(Estimated production loss: <b>0.0 kWh</b> — ideal for panel cleaning & inverter work)<br>'
+                f'• <b style="color:{BLUE};">Lowest-Loss 2-Hour Daylight Window:</b> <b>{opt_win["daylight_label"]}</b> '
+                f'(Estimated loss: <b>{opt_win["daylight_loss_kwh"]:,.1f} kWh</b> · {opt_win["daylight_loss_pct"]:.1f}% of daily energy)<br>'
+                f'• <b style="color:{ORANGE};">Peak Production Period to Avoid:</b> <b>{opt_win["peak_label"]}</b> '
+                f'(Outage during peak hours loses up to <b>{opt_win["peak_loss_kwh"]:,.1f} kWh</b>)'
+                f'</div></div>',
+                unsafe_allow_html=True,
+            )
+
+        r1_d, r1_type, r1_mode, r1_sh, r1_sm, r1_eh, r1_em = st.columns(
+            [1.05, 1.45, 1.45, 0.58, 0.58, 0.58, 0.58], vertical_alignment="bottom"
         )
         with r1_d:
             maint_picked = st.date_input(
@@ -1119,76 +1408,104 @@ def page_alerts(ctx):
         maint_ts = pd.Timestamp(maint_picked)
         maint_str = maint_ts.strftime("%Y-%m-%d")
         cur_m = maint_sched.get(maint_str, {})
-        default_note = cur_m.get("note", "Scheduled preventive maintenance & panel inspection")
-        default_all_day = cur_m.get("all_day", True)
-        default_sh = int(cur_m.get("start_hour", 8)) if not default_all_day else 8
+        default_mtype = sc.maint_type_of(cur_m) if cur_m else sc.MAINT_TYPE_CLEANING
+        default_note = cur_m.get("note", "Scheduled panel cleaning" if default_mtype == sc.MAINT_TYPE_CLEANING else "Scheduled general maintenance & system inspection")
+        default_all_day = cur_m.get("all_day", False)
+        default_sh = int(cur_m.get("start_hour", opt_win["daylight_start"] if opt_win else 6)) if not default_all_day else 6
         default_sm = int(cur_m.get("start_minute", 0)) if not default_all_day else 0
-        default_eh = int(cur_m.get("end_hour", 16)) if not default_all_day else 16
+        default_eh = int(cur_m.get("end_hour", opt_win["daylight_end"] if opt_win else 8)) if not default_all_day else 8
         default_em = int(cur_m.get("end_minute", 0)) if not default_all_day else 0
+
+        type_opts = ["Panel Cleaning (resets est. soiling)", "General Maintenance (soiling unchanged)"]
+        with r1_type:
+            maint_type_choice = st.selectbox(
+                "Operation Type",
+                options=type_opts,
+                index=0 if default_mtype == sc.MAINT_TYPE_CLEANING else 1,
+                key=f"maint_type_{maint_str}",
+            )
+        sel_mtype = sc.MAINT_TYPE_CLEANING if maint_type_choice.startswith("Panel Cleaning") else sc.MAINT_TYPE_GENERAL
 
         hour_opts = list(range(24))
         min_opts = list(range(60))
         with r1_mode:
             maint_scope = st.selectbox(
-                "Maintenance Duration",
-                options=["Full Day (24 Hours — 00:00–23:59)", "Specific Time Window (Hour & Minute From–To)"],
-                index=0 if default_all_day else 1,
+                "Duration",
+                options=["Specific Time Window (Hour & Min)", "Full Day (24 Hours — 00:00–23:59)"],
+                index=1 if default_all_day else 0,
                 key=f"maint_scope_{maint_str}",
             )
         is_all_day = maint_scope.startswith("Full Day")
         if is_all_day:
             with r1_sh:
-                st.selectbox("From Hour", options=[0], format_func=lambda h: f"{h:02d}", disabled=True, key=f"maint_ad_sh_{maint_str}")
+                st.selectbox("From H", options=[0], format_func=lambda h: f"{h:02d}", disabled=True, key=f"maint_ad_sh_{maint_str}")
             with r1_sm:
-                st.selectbox("From Min", options=[0], format_func=lambda m: f"{m:02d}", disabled=True, key=f"maint_ad_sm_{maint_str}")
+                st.selectbox("From M", options=[0], format_func=lambda m: f"{m:02d}", disabled=True, key=f"maint_ad_sm_{maint_str}")
             with r1_eh:
-                st.selectbox("To Hour", options=[23], format_func=lambda h: f"{h:02d}", disabled=True, key=f"maint_ad_eh_{maint_str}")
+                st.selectbox("To H", options=[23], format_func=lambda h: f"{h:02d}", disabled=True, key=f"maint_ad_eh_{maint_str}")
             with r1_em:
-                st.selectbox("To Min", options=[59], format_func=lambda m: f"{m:02d}", disabled=True, key=f"maint_ad_em_{maint_str}")
+                st.selectbox("To M", options=[59], format_func=lambda m: f"{m:02d}", disabled=True, key=f"maint_ad_em_{maint_str}")
             start_hr, start_min, end_hr, end_min = 0, 0, 23, 59
         else:
             with r1_sh:
                 start_hr = st.selectbox(
-                    "From Hour",
+                    "From H",
                     options=hour_opts,
-                    index=default_sh,
+                    index=min(default_sh, 23),
                     format_func=lambda h: f"{h:02d}",
                     key=f"maint_sh_{maint_str}",
                 )
             with r1_sm:
                 start_min = st.selectbox(
-                    "From Min",
+                    "From M",
                     options=min_opts,
-                    index=default_sm,
+                    index=min(default_sm, 59),
                     format_func=lambda m: f"{m:02d}",
                     key=f"maint_sm_{maint_str}",
                 )
             with r1_eh:
                 end_hr = st.selectbox(
-                    "To Hour",
+                    "To H",
                     options=hour_opts,
-                    index=default_eh,
+                    index=min(default_eh, 23),
                     format_func=lambda h: f"{h:02d}",
                     key=f"maint_eh_{maint_str}",
                 )
             with r1_em:
                 end_min = st.selectbox(
-                    "To Min",
+                    "To M",
                     options=min_opts,
-                    index=default_em,
+                    index=min(default_em, 59),
                     format_func=lambda m: f"{m:02d}",
                     key=f"maint_em_{maint_str}",
                 )
 
+        # Estimate energy loss for the selected window using forecast (if date is in log or tomorrow)
+        ref_pred_for_loss = pred_tmw
+        if maint_str in verified and verified[maint_str].get("forecast_kw") is not None:
+            ref_pred_for_loss = pd.Series(
+                np.asarray(verified[maint_str]["forecast_kw"], dtype=float),
+                index=pd.date_range(maint_ts, periods=24, freq="h"),
+            )
+        est_loss_kwh, est_loss_pct = sc.estimate_window_energy_loss(
+            ref_pred_for_loss, all_day=is_all_day,
+            start_hour=start_hr, start_minute=start_min, end_hour=end_hr, end_minute=end_min,
+        )
+        st.caption(
+            f"Estimated energy loss for selected window ({'00:00–23:59' if is_all_day else f'{start_hr:02d}:{start_min:02d}–{end_hr:02d}:{end_min:02d}'}): "
+            f"**{est_loss_kwh:,.1f} kWh** ({est_loss_pct:.1f}% of reference daily forecast)."
+        )
+
         r2_note, r2_add = st.columns([3.85, 1.55], vertical_alignment="bottom")
         with r2_note:
             maint_note = st.text_input(
-                f"Maintenance note ({maint_str})",
+                f"Operation note ({maint_str})",
                 value=default_note,
                 key=f"maint_note_{maint_str}",
             )
         with r2_add:
-            if st.button("Schedule Maintenance", type="primary", width="stretch", key="btn_add_maint"):
+            btn_lbl = "Schedule Panel Cleaning" if sel_mtype == sc.MAINT_TYPE_CLEANING else "Schedule General Maint."
+            if st.button(btn_lbl, type="primary", width="stretch", key="btn_add_maint"):
                 sc.add_maintenance_date(
                     maint_ts,
                     maint_note,
@@ -1197,6 +1514,7 @@ def page_alerts(ctx):
                     start_minute=start_min,
                     end_hour=end_hr,
                     end_minute=end_min,
+                    maint_type=sel_mtype,
                 )
                 st.session_state["_jump_alr_date"] = maint_picked
                 st.rerun()
@@ -1204,7 +1522,7 @@ def page_alerts(ctx):
         if maint_sched:
             st.markdown(
                 f'<div style="font-size:.92rem;font-weight:700;color:{NAVY};margin:1rem 0 .45rem 0">'
-                f'Scheduled Maintenance Items ({len(maint_sched)})</div>',
+                f'Scheduled Maintenance & Panel Cleaning Items ({len(maint_sched)})</div>',
                 unsafe_allow_html=True,
             )
             for m_date in sorted(maint_sched.keys()):
@@ -1212,34 +1530,42 @@ def page_alerts(ctx):
                 m_ts = pd.Timestamp(m_date)
                 m_all = m_info.get("all_day", True)
                 m_done = bool(m_info.get("completed", False))
+                m_type = sc.maint_type_of(m_info)
+                m_lbl = sc.maint_type_label(m_info)
                 win_s = sc.format_maint_window(m_info)
                 win_txt = "Full Day (24h · 00:00–23:59)" if m_all else f"Window {win_s}"
+                can_cmp, cmp_reason = sc.can_complete_maintenance(m_info)
+
                 if m_done:
-                    imp_txt = "Panels Cleaned (Accumulated Dust Reset to 0.0% · System Online)"
-                    m_status = "✔ Completed · Panels Cleaned"
+                    if m_type == sc.MAINT_TYPE_CLEANING:
+                        imp_txt = "Panel Cleaning Confirmed (Estimated Soiling Reset to 0.0% · System Online)"
+                        m_status = "✔ Completed · Panel Cleaning"
+                    else:
+                        imp_txt = "General Maintenance Confirmed (Estimated Soiling Unchanged · System Online)"
+                        m_status = "✔ Completed · General Maintenance"
                     st_col = GREEN
                     m_icon = "✔"
                 else:
-                    imp_txt = "0.0 kW (24h System Offline)" if m_all else f"0.0 kW during {win_s}"
-                    m_icon = "🛠"
+                    imp_txt = "0.0 kW (24h System Offline)" if m_all else f"Curtailed during {win_s}"
+                    m_icon = "🧹" if m_type == sc.MAINT_TYPE_CLEANING else "🛠"
                     if m_ts < ctx.today:
-                        m_status = "Past Maintenance"
+                        m_status = f"Past {m_lbl} (Unconfirmed)"
                         st_col = "#6B7C99"
                     elif m_ts == ctx.today:
-                        m_status = "Active Today (Shown on Dashboard)"
+                        m_status = f"Active Today · {m_lbl}"
                         st_col = ORANGE
                     elif m_ts == ctx.tomorrow:
-                        m_status = "Scheduled Tomorrow (Curtailed on Forecast)"
+                        m_status = f"Scheduled Tomorrow · {m_lbl}"
                         st_col = ORANGE
                     else:
-                        m_status = "Upcoming Scheduled"
+                        m_status = f"Upcoming · {m_lbl}"
                         st_col = BLUE
                 rec_at = m_info.get("created_at", "").replace("T", " ")
                 note_txt = m_info.get("note", "")
 
                 show_complete_btn = not m_done
                 if show_complete_btn:
-                    item_col, cmp_col, rm_col = st.columns([3.65, 0.95, 0.95], vertical_alignment="center")
+                    item_col, cmp_col, rm_col = st.columns([3.55, 1.05, 0.95], vertical_alignment="center")
                 else:
                     item_col, rm_col = st.columns([4.6, 0.95], vertical_alignment="center")
                     cmp_col = None
@@ -1250,6 +1576,7 @@ def page_alerts(ctx):
                         f'padding:.6rem .9rem;border-radius:2px;margin-bottom:.35rem">'
                         f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem">'
                         f'<span style="font-weight:700;color:{NAVY};font-size:.96rem">{m_icon} {m_date} &nbsp;·&nbsp; '
+                        f'<span style="color:{BLUE}">{m_lbl}</span> &nbsp;·&nbsp; '
                         f'<span style="color:{GREEN if m_done else ORANGE}">{win_txt}</span></span>'
                         f'<span class="badge" style="background:{st_col}18;color:{st_col};border:1px solid {st_col}">{m_status}</span>'
                         f'</div>'
@@ -1261,13 +1588,22 @@ def page_alerts(ctx):
                     )
                 if cmp_col is not None:
                     with cmp_col:
-                        if st.button("Complete", icon=":material/check_circle:", type="primary", width="stretch", key=f"btn_cmp_maint_{m_date}"):
-                            sc.complete_maintenance_date(m_date)
+                        if st.button(
+                            "Complete", icon=":material/check_circle:", type="primary", width="stretch",
+                            key=f"btn_cmp_maint_{m_date}", disabled=not can_cmp,
+                            help=cmp_reason if not can_cmp else (
+                                "Confirm completion (resets estimated soiling)"
+                                if m_type == sc.MAINT_TYPE_CLEANING
+                                else "Confirm completion (does not reset estimated soiling)"
+                            ),
+                        ):
+                            ok_c, msg_c, _ = sc.complete_maintenance_date(m_date)
+                            st.session_state["maint_feedback"] = ("success" if ok_c else "warning", msg_c)
                             st.rerun()
                 with rm_col:
                     if st.button("Remove", icon=":material/delete:", width="stretch", key=f"btn_rm_maint_{m_date}"):
                         sc.remove_maintenance_date(m_date)
-                        for k_pref in ("maint_scope_", "maint_sh_", "maint_sm_", "maint_eh_", "maint_em_", "maint_note_"):
+                        for k_pref in ("maint_type_", "maint_scope_", "maint_sh_", "maint_sm_", "maint_eh_", "maint_em_", "maint_note_"):
                             st.session_state.pop(f"{k_pref}{m_date}", None)
                         st.rerun()
         else:
@@ -1303,11 +1639,13 @@ def page_reports(ctx):
     entry = verified[day_key]
     day = pd.Timestamp(day_key)
     idx = pd.date_range(day, periods=24, freq="h", name="Datetime")
+    clim = get_clear_sky_clim()
 
     def entry_values(key):
         values = entry.get(key)
         values = list(values) if isinstance(values, (list, tuple, np.ndarray)) else []
-        return (values[:24] + [np.nan] * max(0, 24 - len(values)))
+        out = [float(v) if v is not None and pd.notna(v) else np.nan for v in values[:24]]
+        return out + [np.nan] * max(0, 24 - len(out))
 
     current_res = st.session_state.get("fc_result") if day == ctx.tomorrow and st.session_state.get("fc_day") == day else None
     if current_res is not None and "fc_base" in st.session_state:
@@ -1325,7 +1663,6 @@ def page_reports(ctx):
             "Hour": idx.hour,
             "Day of Year": idx.dayofyear,
         }, index=idx)
-        clim = get_clear_sky_clim()
         Xday["Clear Sky Irradiance"] = [clim.values[min(ts.dayofyear, 365) - 1, ts.hour] for ts in idx]
         Xday["Rain mm"] = [np.nan] * 24
         pred = pd.Series(np.asarray(entry_values("forecast_kw"), dtype=float), index=idx, name="Forecast (kW)")
@@ -1333,8 +1670,9 @@ def page_reports(ctx):
 
     actual = None
     actual_inputs = None
+    wc_pred = None
     if entry.get("actual_kw") is not None:
-        actual = pd.Series(np.asarray(entry_values("actual_kw"), dtype=float), index=idx, name="Actual (kW)")
+        actual = pd.Series(np.asarray(entry_values("actual_kw"), dtype=float), index=idx, name="Simulated PV Production (kW)")
         actual_inputs = pd.DataFrame({
             "Irradiance": entry_values("actual_irr"),
             "Temperature": entry_values("actual_temp"),
@@ -1347,46 +1685,131 @@ def page_reports(ctx):
         if not actual.notna().any():
             actual = None
             actual_inputs = None
+        else:
+            wc_pred = sc.compute_weather_corrected_forecast(ctx.model, ctx.meta["features"], entry, clim, day)
+
+    is_today_live = (actual is not None) and (day == ctx.today)
+    is_future_or_pending = actual is None
+    na_prod_lbl = "Pending" if is_future_or_pending else "Not Available"
 
     inputs = current_res["inputs"] if current_res is not None else sc.day_params(Xday)
     issues = current_res.get("issues", []) if current_res is not None else []
     warnings = current_res.get("warnings", []) if current_res is not None else []
     main_cond, sub_cond, _ = sc.describe_day_state(Xday, pred, inputs, issues, warnings)
     kpis = forecast_kpis(pred, Xday)
-    kpis["State"] = main_cond
+    kpis["State"] = f"{main_cond} — Verification Pending" if is_future_or_pending else main_cond
+
+    # Daily Summary & Diagnosis
+    fc_total_kwh = float(pred.sum())
+    if actual is not None:
+        diag = sc.diagnose_deviation(
+            actual.values, pred.values,
+            entry["actual_irr"], entry["forecast_irr"],
+            sc.DEVIATION_ALERT_PCT,
+            target_date=day,
+            entry=entry,
+            dust_thr=ctx.dust_thr,
+            weather_corrected_kw=wc_pred.values if wc_pred is not None else None,
+            is_preliminary=is_today_live,
+        )
+        valid_hrs = actual.notna()
+        sim_total_kwh = float(actual[valid_hrs].sum())
+        wc_total_kwh = float(wc_pred[valid_hrs].sum()) if (wc_pred is not None and wc_pred[valid_hrs].notna().any()) else float("nan")
+        resid_kwh = (wc_total_kwh - sim_total_kwh) if np.isfinite(wc_total_kwh) else float("nan")
+        diag_text = diag["status"]
+        decision_text = diag["action"]
+        fc_energy_str = f"{fc_total_kwh:,.1f} kWh" + (f" (full 24h; {float(pred[valid_hrs].sum()):,.1f} kWh elapsed)" if is_today_live else "")
+        wc_energy_str = f"{wc_total_kwh:,.1f} kWh" if np.isfinite(wc_total_kwh) else "Not Available"
+        sim_energy_str = f"{sim_total_kwh:,.1f} kWh (Simulated)"
+        resid_str = f"{resid_kwh:+,.1f} kWh" if np.isfinite(resid_kwh) else "Not Available"
+    else:
+        m_info = sc.load_maintenance().get(day_key)
+        op = sc.operational_decision(fc_total_kwh, ctx.thresholds, maint_info=m_info)
+        diag_text = f"{main_cond} — Verification Pending (Upcoming Day)"
+        decision_text = op["action"]
+        fc_energy_str = f"{fc_total_kwh:,.1f} kWh"
+        wc_energy_str = "Pending"
+        sim_energy_str = "Pending (Simulated PV — Virtual Plant)"
+        resid_str = "Pending"
+
+    daily_summary = {
+        "date": day.strftime("%Y-%m-%d"),
+        "forecast_energy": fc_energy_str,
+        "wc_energy": wc_energy_str,
+        "sim_energy": sim_energy_str,
+        "residual_diff": resid_str,
+        "diagnosis": diag_text,
+        "decision": decision_text,
+    }
+
     compare_period = int(actual.notna().sum()) if actual is not None else 0
-    summary_note = (f"State: {main_cond} ({sub_cond})" +
-                    (f" · Actual reference available for {compare_period} of 24 hours" if actual is not None else " · Actual reference not available yet"))
+    if is_future_or_pending:
+        state_col_vals = [f"{main_cond} — Verification Pending"] * 24
+        summary_note = f"State: {main_cond} — Verification Pending · Simulated PV production pending (virtual {ctx.cap:,.0f} kWp plant)"
+    elif is_today_live:
+        state_col_vals = [
+            f"{main_cond} — Preliminary Verification" if pd.notna(actual.iloc[h]) else f"{main_cond} — Verification Pending"
+            for h in range(24)
+        ]
+        summary_note = (
+            f"Preliminary Verification ({compare_period}/24 hours) · State: {main_cond} ({sub_cond}) · "
+            f"Simulated PV production (virtual {ctx.cap:,.0f} kWp plant)"
+        )
+    else:
+        state_col_vals = [f"{main_cond} ({sub_cond})"] * 24
+        summary_note = (
+            f"Final Verification (24/24 hours) · State: {main_cond} ({sub_cond}) · "
+            f"Simulated PV production (virtual {ctx.cap:,.0f} kWp plant)"
+        )
     note = (summary_note + " · Forecast inputs: " +
             ", ".join(f"{sc.PARAM_SPECS[k][0].split(' (')[0]} = {v}" for k, v in inputs.items()))
 
+    err_vals = (pred.values - actual.values) if actual is not None else [np.nan] * 24
+    wc_vals = wc_pred.values if wc_pred is not None else [np.nan] * 24
+
     table_data = {
+        "Date": idx.strftime("%Y-%m-%d"),
         "Hour": idx.strftime("%H:%M"),
-        "Forecast (kW)": pred.values,
-        "Actual (kW)": actual.values if actual is not None else [np.nan] * 24,
-        "Error (kW)": pred.values - actual.values if actual is not None else [np.nan] * 24,
-        "Forecast Irradiance (W/m²)": Xday["Irradiance"].values,
-        "Actual Irradiance (W/m²)": actual_inputs["Irradiance"].values if actual_inputs is not None else [np.nan] * 24,
-        "Forecast Temp (°C)": Xday["Temperature"].values,
-        "Actual Temp (°C)": actual_inputs["Temperature"].values if actual_inputs is not None else [np.nan] * 24,
-        "Forecast Cloud (%)": Xday["Cloud Cover"].values,
-        "Actual Cloud (%)": actual_inputs["Cloud Cover"].values if actual_inputs is not None else [np.nan] * 24,
-        "Forecast Humidity (%)": Xday["Humidity"].values,
-        "Actual Humidity (%)": actual_inputs["Humidity"].values if actual_inputs is not None else [np.nan] * 24,
-        "Forecast Wind (m/s)": Xday["Wind Speed"].values,
-        "Actual Wind (m/s)": actual_inputs["Wind Speed"].values if actual_inputs is not None else [np.nan] * 24,
-        "Forecast Dust (AOD)": Xday["Dust"].values,
-        "Actual Dust (AOD)": actual_inputs["Dust"].values if actual_inputs is not None else [np.nan] * 24,
-        "Forecast Rain Prob (%)": Xday["Rain Prob"].values,
-        "Actual Rain (mm)": actual_inputs["Rain mm"].values if actual_inputs is not None else [np.nan] * 24,
+        "Forecast (kW)": _fmt_series_display(pred.values, 2, na_prod_lbl),
+        "Weather-Corrected (kW)": _fmt_series_display(wc_vals, 2, na_prod_lbl),
+        "Simulated PV Production (kW)": _fmt_series_display(actual.values if actual is not None else [np.nan] * 24, 2, na_prod_lbl),
+        "Error (kW)": _fmt_series_display(err_vals, 2, na_prod_lbl),
+        "State": state_col_vals,
+        "Production Data Type": ["Simulated (Virtual Plant)"] * 24,
+        "Forecast Irradiance (W/m²)": _fmt_series_display(Xday["Irradiance"].values, 0, "Not Available"),
+        "Observed Irradiance (W/m²)": _fmt_series_display(actual_inputs["Irradiance"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
+        "Forecast Temp (°C)": _fmt_series_display(Xday["Temperature"].values, 1, "Not Available"),
+        "Observed Temp (°C)": _fmt_series_display(actual_inputs["Temperature"].values if actual_inputs is not None else [np.nan] * 24, 1, na_prod_lbl),
+        "Forecast Cloud (%)": _fmt_series_display(Xday["Cloud Cover"].values, 0, "Not Available"),
+        "Observed Cloud (%)": _fmt_series_display(actual_inputs["Cloud Cover"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
+        "Forecast Humidity (%)": _fmt_series_display(Xday["Humidity"].values, 0, "Not Available"),
+        "Observed Humidity (%)": _fmt_series_display(actual_inputs["Humidity"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
+        "Forecast Wind 2m (m/s)": _fmt_series_display(Xday["Wind Speed"].values, 2, "Not Available"),
+        "Observed Wind 2m (m/s)": _fmt_series_display(actual_inputs["Wind Speed"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
+        "Forecast AOD (550nm)": _fmt_series_display(Xday["Dust"].values, 2, "Not Available"),
+        "Observed AOD (550nm)": _fmt_series_display(actual_inputs["Dust"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
+        "Forecast Precip. Prob. (%)": _fmt_series_display(Xday["Rain Prob"].values, 0, "Not Available"),
+        "Observed Precip. (mm)": _fmt_series_display(actual_inputs["Rain mm"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
     }
     table = pd.DataFrame(table_data)
-    table.insert(0, "Date", idx.strftime("%Y-%m-%d"))
-    table["State"] = f"{main_cond} ({sub_cond})"
 
     with day_col:
         with st.container(key="card_reports_head"):
-            header("Reports")
+            header("Reports", f"{sc.STATION['name']}")
+
+    # Daily Executive Summary Card (at top of report)
+    with st.container(key="card_daily_summary"):
+        card_title(f"Daily Summary — {fmt_day(day)}")
+        summary_df = pd.DataFrame([
+            {"Item": "Date", "Value": daily_summary["date"]},
+            {"Item": "Day-Ahead Forecasted Energy", "Value": daily_summary["forecast_energy"]},
+            {"Item": "Weather-Corrected Forecast Energy", "Value": daily_summary["wc_energy"]},
+            {"Item": "Simulated PV Production (Data Type: Simulated)", "Value": daily_summary["sim_energy"]},
+            {"Item": "Residual Performance Difference", "Value": daily_summary["residual_diff"]},
+            {"Item": "Diagnosis", "Value": daily_summary["diagnosis"]},
+            {"Item": "Recommended Decision", "Value": daily_summary["decision"]},
+        ])
+        st.dataframe(summary_df, width="stretch", hide_index=True)
 
     with st.container(key="card_report"):
         t_col, tog_col, b1, b2 = st.columns([2.35, 1.25, 0.95, 0.95], vertical_alignment="center")
@@ -1394,46 +1817,55 @@ def page_reports(ctx):
             card_title(f"Hourly Report — {fmt_day(day)}")
         with tog_col:
             details = st.toggle("Show weather details", value=False, key="report_details")
-        b1.download_button("Download PDF", sc.make_pdf(day, kpis, Xday, pred, clear, actual,
-                                                        note if details else summary_note, actual_inputs,
-                                                        include_details=details),
-                           file_name=f"solar_report_{day:%Y-%m-%d}.pdf", mime="application/pdf",
-                           type="primary", width="stretch", key="pdf_rep")
+        b1.download_button(
+            "Download PDF",
+            sc.make_pdf(
+                day, kpis, Xday, pred, clear, actual,
+                note if details else summary_note, actual_inputs,
+                include_details=details, weather_corrected=wc_pred,
+                daily_summary=daily_summary, is_preliminary=is_today_live,
+            ),
+            file_name=f"solar_report_{day:%Y-%m-%d}.pdf", mime="application/pdf",
+            type="primary", width="stretch", key="pdf_rep",
+        )
         b2.download_button("Download CSV", table.to_csv(index=False).encode("utf-8-sig"),
                            file_name=f"solar_report_{day:%Y-%m-%d}.csv", mime="text/csv", width="stretch")
-        default_cols = ["Date", "Hour", "Forecast (kW)", "Actual (kW)", "Error (kW)", "State"]
+        default_cols = [
+            "Date", "Hour", "Forecast (kW)", "Weather-Corrected (kW)",
+            "Simulated PV Production (kW)", "Error (kW)", "State",
+        ]
         extra_cols = [c for c in table.columns if c not in default_cols]
         st.dataframe(table[default_cols + (extra_cols if details else [])], width="stretch", hide_index=True, height=520)
 
 
 def page_settings(ctx):
     with st.container(key="card_head"):
-        header("Settings", "City, PV system, model and data information")
+        header("Settings", "Virtual PV plant specifications, data sources, model & evaluation methodology")
     m = ctx.meta
     soiling = sc.compute_soiling_state(ctx.tomorrow)
     clean_str = (
-        f"{soiling['cleanliness_pct']:.1f}% Clean "
-        f"({soiling['loss_pct']:.1f}% Accumulated Dust Loss · {soiling['level']})"
+        f"{soiling['cleanliness_pct']:.1f}% Estimated Cleanliness "
+        f"({soiling['loss_pct']:.1f}% Estimated Soiling Loss · {soiling['level']} · modeled from AOD proxy)"
     )
     a, b = st.columns(2)
     with a:
         with st.container(key="card_station"):
-            card_title("City & PV System (assumptions used to compute PV output)")
+            card_title("Virtual PV Plant Specifications (Simulation Assumptions)")
             st.markdown(f"""
-| | |
+| Parameter | Specification |
 |---|---|
-| City | {sc.STATION['name']} |
+| City / Station | {sc.STATION['name']} |
+| Plant Type | **Virtual / Simulated PV Plant** (not connected to a physical plant or SCADA meters) |
 | Location | {sc.STATION['lat']}° N, {sc.STATION['lon']}° E · {sc.STATION['altitude_m']} m |
-| Capacity | {ctx.cap:,.0f} kWp |
+| Rated Capacity | {ctx.cap:,.0f} kWp (virtual simulation capacity) |
 | Tilt / Azimuth | {sc.STATION['tilt']} / {sc.STATION['azimuth']} |
-| System losses | {sc.STATION['system_loss']} |
-| Panel cleanliness | {clean_str} |
-| Temp. coefficient | {sc.STATION['gamma']} |
-| Data source | {sc.STATION['data_source']} |
+| System Losses | {sc.STATION['system_loss']} |
+| Estimated Panel Cleanliness | {clean_str} |
+| Temp. Coefficient | {sc.STATION['gamma']} |
 """)
     with b:
         with st.container(key="card_model"):
-            card_title("Forecasting model")
+            card_title("Forecasting Model & Out-of-Sample Evaluation")
             reg = m.get("accuracy_by_regime") or {}
             reg_row = ""
             if reg and all(k in reg for k in ("clear", "partly_cloudy", "cloudy")):
@@ -1443,15 +1875,15 @@ def page_settings(ctx):
                     f"Cloudy {reg['cloudy']['accuracy_pct']:.2f}% |"
                 )
             st.markdown(f"""
-| | |
+| Metric / Property | Value |
 |---|---|
-| Algorithm | XGBoost regressor |
+| Algorithm | XGBoost Regressor |
 | Trained at | {m['trained_at'].replace('T', ' ')} |
 | Training dataset | Full 2 years ({m['train_start'][:10]} → {m['train_end'][:10]}) |
-| Evaluation & Forecast horizon | Next 24 hours (Day-Ahead) · Sequential verification (max 365 days) |
+| Forecast & Verification Horizon | Tomorrow's Forecast (Day-Ahead) · Sequential log (max 365 days) |
 | Annual 24h Day-Ahead Accuracy / MAPE | {fmt_acc(ctx.backtest)['accuracy']} / {fmt_acc(ctx.backtest)['mape']} |{reg_row}
 | Day-Ahead MAE / RMSE / R² | {fmt_acc(ctx.backtest)['mae']} / {fmt_acc(ctx.backtest)['rmse']} · R² {fmt_acc(ctx.backtest)['r2']} |
-| Inputs | {', '.join(m['features'])} |
+| Model Input Features | {', '.join(m['features'])} |
 """)
             if "retrain_msg" in st.session_state:
                 st.success(st.session_state.pop("retrain_msg"))
@@ -1478,12 +1910,30 @@ def page_settings(ctx):
                     )
                     st.rerun()
 
+    with st.container(key="card_sources"):
+        card_title("Data Sources & System Components")
+        st.markdown(f"""
+| Data Type | Source |
+|---|---|
+| Historical Weather Data (Training, 2024–2025) | **NASA POWER API** (hourly `ALLSKY_SFC_SW_DWN`, `CLRSKY_SFC_SW_DWN`, `T2M`, `RH2M`, `WS2M`, `CLOUD_AMT`, `AOD_55`) |
+| Day-Ahead Weather Forecast (Tomorrow) | **Open-Meteo Weather API** (`shortwave_radiation`, `temperature_2m`, `relative_humidity_2m`, `wind_speed_10m` scaled to 2 m, `cloud_cover`, `precipitation_probability`) |
+| Atmospheric Aerosols & Dust Proxy | **Open-Meteo Air Quality API** (CAMS `aerosol_optical_depth` at 550 nm — airborne proxy, not direct panel dust measurement) |
+| Observed / Historical Weather for Verification | **Open-Meteo Forecast Analysis & Previous-Runs API** (with NASA POWER dataset fallback) |
+| Solar PV Production Data | **Simulated PV Production** (`pvlib` physical PVWatts/Hay-Davies/SAPM model for a virtual {ctx.cap:,.0f} kWp plant — not physically measured) |
+| Forecasting Model | **XGBoost Regressor** |
+""")
+        render_openmeteo_notes()
+
     with st.container(key="card_notes"):
-        card_title("Method & limitations")
-        st.markdown("""
-- The model is trained on the **full two-year NASA POWER dataset (2024–2025)** (17,544 hourly records).
-- **Forecast & Verification = 24-Hour Day-Ahead Horizon.** Tomorrow's 24-hour inputs are fetched live from Open-Meteo.
-- **Sequential Verification Log:** Only dates up to **Today** can be viewed in Verification (tomorrow unlocks only when tomorrow arrives), storing up to a maximum of **1 full year (365 days)**.
+        card_title("Evaluation Methodology & Limitations")
+        st.markdown(f"""
+- **Virtual Plant Disclosure:** Because this application is not connected to a live solar farm, the {ctx.cap:,.0f} kWp plant and its hourly reference outputs represent **Simulated PV Production** computed via `pvlib` physical equations from observed weather.
+- **Training & Out-of-Sample Validation:** Validation metrics are computed strictly out-of-sample by training on 2024 NASA POWER data and evaluating on 2025 archived Open-Meteo Day-Ahead forecasts against 2025 simulated PV output. The deployed production model is trained on the full 2024–2025 dataset (17,544 hourly records).
+- **Accuracy & Non-Zero MAPE Rules:**
+  - `Accuracy (%) = max(0, 100 × (1 − Σ|P_sim − P_fc| / max(ΣP_sim, ΣP_fc)))` evaluated strictly on active daylight hours (`P_sim > 0` or `P_fc > 0`).
+  - `MAPE (%) = mean(|P_sim − P_fc| / P_sim) × 100%` evaluated strictly on valid non-zero daytime hours where `P_sim ≥ 5%` of rated capacity (`≥ {0.05 * ctx.cap:.0f} kW`) to avoid dawn/dusk division-by-zero distortion.
+- **Weather-Corrected Verification:** During Verification and Reporting, the XGBoost model is re-evaluated on observed hourly weather (`Weather-Corrected Forecast`) to distinguish **Weather Forecast Error** (`Forecast − Weather-Corrected`) from **Residual Performance Difference** (`Weather-Corrected − Simulated PV`). Significant unexplained shortfalls are flagged as **Possible Underperformance** for field inspection rather than confirming hardware faults automatically.
+- **Estimated Soiling & AOD Limitation:** Atmospheric Aerosol Optical Depth (AOD at 550 nm) measures airborne particulate attenuation, not direct dust deposition on PV glass. Therefore, panel cleanliness and soiling losses are reported as **Estimated Panel Cleanliness** and **Estimated Soiling Loss**, and reset only when a **Panel Cleaning** operation is confirmed (not General Maintenance).
 """)
     if st.button("Sign out", key="signout"):
         st.session_state["auth"] = False
