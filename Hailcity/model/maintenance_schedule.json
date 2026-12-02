@@ -1,0 +1,16 @@
+{
+  "2026-12-04": {
+    "date": "2026-12-04",
+    "maint_type": "panel_cleaning",
+    "note": "Scheduled panel cleaning",
+    "all_day": false,
+    "start_hour": 15,
+    "start_minute": 0,
+    "end_hour": 17,
+    "end_minute": 0,
+    "completed": false,
+    "completed_at": null,
+    "cleaned_until": null,
+    "created_at": "2026-12-03T00:48:22"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "trained_at": "2026-11-02T22:23:34",
+  "city": "Riyadh",
+  "seed": 42,
+  "features": [
+    "Irradiance",
+    "Clear Sky Irradiance",
+    "Temperature",
+    "Humidity",
+    "Cloud Cover",
+    "Wind Speed",
+    "Dust",
+    "Hour",
+    "Day of Year"
+  ],
+  "peak_power_kw": 1000,
+  "train_start": "2024-01-01 03:00:00",
+  "train_end": "2026-01-01 02:00:00",
+  "test_start": "Next 24 Hours (Day-Ahead)",
+  "test_end": "Sequential 24h Verification",
+  "metrics": {
+    "mae_kw": 31.460989982485405,
+    "rmse_kw": 48.67386515704482,
+    "mape_pct": 9.959852537695015,
+    "r2": 0.959687771975867,
+    "accuracy_pct": 91.5892918720368
+  },
+  "accuracy_by_regime": {
+    "clear": {
+      "days": 326,
+      "accuracy_pct": 92.67
+    },
+    "partly_cloudy": {
+      "days": 30,
+      "accuracy_pct": 83.68
+    },
+    "cloudy": {
+      "days": 9,
+      "accuracy_pct": 58.47
+    }
+  },
+  "day_ahead_24h_test": {
+    "date": "2025-12-31",
+    "hours": 24,
+    "accuracy_pct": 89.2306467453122,
+    "mae_kw": 54.61865966796874,
+    "rmse_kw": 55.83830559054534,
+    "mape_pct": 14.609788701519594,
+    "pred_energy_kwh": 4525.48828125,
+    "ref_energy_kwh": 5071.675
+  }
+}
