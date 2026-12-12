@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import math
 import os
+import sys
 import time
 from types import SimpleNamespace
 
@@ -194,9 +195,17 @@ def get_rain_outlook(date_str):
         return None
 
 
-def rain_cols(date):
+def rain_cols(date, X=None):
     """Rain-alert columns (max probability %, total mm, rain window) for `date`; NaN if the rain forecast is unavailable."""
-    s = sc.rain_summary(get_rain_outlook(pd.Timestamp(date).strftime("%Y-%m-%d")))
+    rain_df = None
+    if X is not None and "Rain Prob" in X.columns and "Rain mm" in X.columns:
+        rain_df = pd.DataFrame({
+            "precipitation": pd.to_numeric(X["Rain mm"], errors="coerce").fillna(0.0),
+            "precipitation_probability": pd.to_numeric(X["Rain Prob"], errors="coerce").fillna(0.0),
+        }, index=X.index)
+    else:
+        rain_df = get_rain_outlook(pd.Timestamp(date).strftime("%Y-%m-%d"))
+    s = sc.rain_summary(rain_df)
     return {"Rain Prob %": [s["prob"] if s else np.nan],
             "Rain mm": [s["mm"] if s else np.nan],
             "Rain Window": [s["window"] if s else ""]}
@@ -204,14 +213,30 @@ def rain_cols(date):
 
 def tomorrow_weather(ctx, force=False):
     """(hourly inputs for tomorrow, source text, live?) — live forecast, or NASA climatology if offline."""
+    fail_ts = st.session_state.get("_wx_fail_ts", 0.0)
     if force:
         get_tomorrow_weather.clear()
+        st.session_state.pop("_wx_fail_ts", None)
+        st.session_state.pop("_wx_fail_msg", None)
+    elif fail_ts and (time.time() - fail_ts) < 60.0:
+        X = sc.climatology_day(get_full_data(), ctx.tomorrow)
+        err_hint = st.session_state.get("_wx_fail_msg", "")
+        suffix = f" ({err_hint})" if err_hint else ""
+        return X, f"Typical weather for this season (NASA climatology) — live forecast unavailable{suffix}", False
     try:
         X, info = get_tomorrow_weather(str(ctx.today.date()))
-        return X, f"Open-Meteo weather forecast for Riyadh (fetched {info['fetched_at']})", True
-    except Exception:
+        st.session_state.pop("_wx_fail_ts", None)
+        st.session_state.pop("_wx_fail_msg", None)
+        src_base = info.get("source") or "Open-Meteo weather forecast for Riyadh"
+        return X, f"{src_base} (fetched {info['fetched_at']})", True
+    except Exception as exc:
+        err_str = f"{type(exc).__name__}: {exc}"
+        print(f"[SolarForecast] Live weather fetch failed: {err_str}", file=sys.stderr, flush=True)
+        short_err = str(exc).split("\n")[0][:90]
+        st.session_state["_wx_fail_ts"] = time.time()
+        st.session_state["_wx_fail_msg"] = short_err
         X = sc.climatology_day(get_full_data(), ctx.tomorrow)
-        return X, "Typical weather for this season (NASA climatology) — live forecast unavailable", False
+        return X, f"Typical weather for this season (NASA climatology) — live forecast unavailable ({short_err})", False
 
 
 def context():
@@ -260,7 +285,7 @@ def forecast_daily_row(X, pred, actual=None, with_rain=False):
         "Deviation %": [dev],
         "Clear-sky index": [float(X["Irradiance"].sum() / clr) if clr > 0 else 0.8],
         "Cloud Swing": [c_swing],
-        **(rain_cols(d) if with_rain else {}),
+        **(rain_cols(d, X=X) if with_rain else {}),
     }, index=[d])
 
 
