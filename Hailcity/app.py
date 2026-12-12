@@ -63,6 +63,12 @@ section[data-testid="stSidebar"] button p {{ font-size:15px; }}
 .st-key-card_reports_head {{ padding:.85rem 1.35rem; min-height:60px; justify-content:center; }}
 .st-key-card_reports_head [data-testid="stMarkdownContainer"] {{ margin-bottom:0 !important; }}
 .st-key-card_reports_date {{ padding:.45rem .65rem; min-height:60px; justify-content:center; }}
+.st-key-card_ver_head {{ padding:.85rem 1.35rem; min-height:82px; justify-content:center; }}
+.st-key-card_ver_head [data-testid="stMarkdownContainer"],
+.st-key-card_ver_head [data-testid="stMarkdownContainer"] p {{ margin-bottom:0 !important; }}
+.st-key-card_ver_date {{ padding:.55rem .9rem; min-height:82px; justify-content:center; }}
+.st-key-card_ver_date [data-testid="stWidgetLabel"] {{ min-height:0 !important; margin-bottom:.25rem !important; }}
+.st-key-card_ver_date [data-testid="stWidgetLabel"] p {{ font-size:.78rem !important; font-weight:600 !important; color:#6B7C99 !important; line-height:1.2 !important; }}
 .st-key-login_brand {{ background:{NAVY}; border:1px solid {BORDER}; min-height:560px; padding:2rem;
     display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }}
 .st-key-login_form {{ background:white; border:1px solid {BORDER}; min-height:560px; padding:2.2rem 2.6rem; }}
@@ -82,9 +88,17 @@ div[data-baseweb="input"] input {{ background:transparent !important; }}
 .kpi .row b {{ font-weight:700; }}
 .kpi .sub {{ margin-top:.2rem; font-size:.84rem; font-weight:700; line-height:1.25; word-break:break-word; }}
 .kpi .lbl {{ margin-top:.35rem; font-size:.86rem; color:#6B7C99; }}
-.hdr {{ display:flex; justify-content:space-between; align-items:center; }}
-.hdr .t {{ font-size:1.25rem; font-weight:700; color:{NAVY}; }}
-.hdr .s {{ color:#6B7C99; font-size:.95rem; }}
+.hdr {{ display:flex; justify-content:space-between; align-items:center; gap:.5rem 1.25rem; flex-wrap:wrap; }}
+.hdr .t {{ font-size:1.25rem; font-weight:700; color:{NAVY}; line-height:1.25; }}
+.hdr .s {{ color:#6B7C99; font-size:.95rem; line-height:1.35; }}
+.ver-hdr {{ display:flex; flex-direction:column; gap:.42rem; width:100%; }}
+.ver-hdr-top {{ display:flex; justify-content:space-between; align-items:center; gap:.4rem 1rem; flex-wrap:wrap; }}
+.ver-hdr-title {{ font-size:1.2rem; font-weight:700; color:{NAVY}; line-height:1.25; }}
+.ver-hdr-badge {{ display:inline-flex; align-items:center; padding:3px 11px; border-radius:12px; font-size:.80rem; font-weight:700; line-height:1.3; white-space:nowrap; }}
+.ver-hdr-meta {{ display:flex; flex-wrap:wrap; align-items:center; gap:.25rem .65rem; font-size:.88rem; color:#6B7C99; line-height:1.4; }}
+.ver-hdr-meta .item {{ display:inline-flex; align-items:center; gap:.3rem; white-space:nowrap; }}
+.ver-hdr-meta .item b {{ color:{NAVY}; font-weight:700; }}
+.ver-hdr-meta .sep {{ color:{BORDER}; font-weight:700; user-select:none; }}
 .card-title {{ font-size:1.05rem; font-weight:700; color:{NAVY}; margin-bottom:.55rem; }}
 .alert-item {{ display:flex; gap:.8rem; align-items:flex-start; padding:.65rem 0; border-bottom:1px solid {BORDER}; line-height:1.45; }}
 .alert-item:last-child {{ border-bottom:none; }}
@@ -302,6 +316,26 @@ def state_card(main, detail, color, label="State"):
 def header(title, subtitle_html=""):
     st.markdown(f'<div class="hdr"><span class="t">{title}</span><span class="s">{subtitle_html}</span></div>',
                 unsafe_allow_html=True)
+
+
+def verification_header(title, target_day, issued_day, scope_text, badge_text, badge_color):
+    st.markdown(
+        f'<div class="ver-hdr">'
+        f'<div class="ver-hdr-top">'
+        f'<span class="ver-hdr-title">{title}</span>'
+        f'<span class="ver-hdr-badge" style="background:{badge_color}18;color:{badge_color};border:1px solid {badge_color}55;">'
+        f'{badge_text}</span>'
+        f'</div>'
+        f'<div class="ver-hdr-meta">'
+        f'<span class="item">Day: <b>{target_day:%Y-%m-%d}</b></span>'
+        f'<span class="sep">·</span>'
+        f'<span class="item">Forecast Issued: <b>{issued_day:%Y-%m-%d}</b></span>'
+        f'<span class="sep">·</span>'
+        f'<span class="item"><b>{scope_text}</b></span>'
+        f'</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def card_title(text):
@@ -843,13 +877,14 @@ def page_verification(ctx):
     max_d = pd.Timestamp(ver_dates[-1]).date()
     default_d = min(max(ctx.today.date(), min_d), max_d)
 
-    day_col, date_col = st.columns([3.2, 1], vertical_alignment="center")
+    day_col, date_col = st.columns([3.6, 1])
     with date_col:
-        picked = st.date_input(
-            "Verification Date",
-            value=default_d, min_value=min_d, max_value=max_d, format="YYYY-MM-DD",
-            key="ver_seq_date", label_visibility="collapsed"
-        )
+        with st.container(key="card_ver_date", height="stretch"):
+            picked = st.date_input(
+                "Verification Date",
+                value=default_d, min_value=min_d, max_value=max_d, format="YYYY-MM-DD",
+                key="ver_seq_date",
+            )
     sel_key = pd.Timestamp(picked).strftime("%Y-%m-%d")
     if sel_key not in verified:
         sel_key = ver_dates[-1]
@@ -861,16 +896,31 @@ def page_verification(ctx):
     last_hr = int(entry.get("last_actual_hour", 23)) if has_actual else None
 
     with day_col:
-        with st.container(key="card_head"):
+        with st.container(key="card_ver_head", height="stretch"):
             if is_today_live:
-                header("Preliminary Verification (In-Progress Day)",
-                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Preliminary Verification (24h Forecast · Simulated PV up to {last_hr:02d}:00)</b>")
+                verification_header(
+                    "Preliminary Verification (In-Progress Day)",
+                    target_day, issued_day,
+                    f"24h Forecast · Simulated PV up to {last_hr:02d}:00",
+                    f"In-Progress · Up to {last_hr:02d}:00",
+                    BLUE,
+                )
             elif has_actual:
-                header("Final Verification (Completed Day)",
-                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Completed Day (24h Forecast vs Simulated PV Production)</b>")
+                verification_header(
+                    "Final Verification (Completed Day)",
+                    target_day, issued_day,
+                    "24h Forecast vs Simulated PV Production",
+                    "Completed · 24h Verified",
+                    GREEN,
+                )
             else:
-                header("Forecast Verification — Verification Pending",
-                       f"Day: <b>{target_day:%Y-%m-%d}</b> &nbsp;·&nbsp; Forecast Issued: <b>{issued_day:%Y-%m-%d}</b> &nbsp;·&nbsp; <b>Forecast Only (Upcoming Day — Simulated PV Production Pending)</b>")
+                verification_header(
+                    "Forecast Verification — Verification Pending",
+                    target_day, issued_day,
+                    "Forecast Only · Simulated PV Production Pending",
+                    "Upcoming · Pending",
+                    ORANGE,
+                )
 
     idx = pd.date_range(target_day, periods=24, freq="h", name="Datetime")
     pred = pd.Series(np.asarray(entry["forecast_kw"], dtype=float), index=idx)
