@@ -632,12 +632,30 @@ def peak_window(pred, frac=0.9, max_hours=4):
 
 
 # ------------------------------------------------------------------ Sequential Verification Log (max 365 days)
+_FORECAST_LOG_CACHE = {"sig": None, "raw": None}
+_MAINT_FILE_CACHE = {"sig": None, "raw": None}
+_SOILING_CACHE = {}
+
+
+def _file_sig(path):
+    try:
+        st = path.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def _load_forecast_log():
-    if not FORECAST_LOG_FILE.exists():
+    sig = _file_sig(FORECAST_LOG_FILE)
+    if sig is None:
+        _FORECAST_LOG_CACHE["sig"] = None
+        _FORECAST_LOG_CACHE["raw"] = None
         return {"entries": {}}
     try:
-        with open(FORECAST_LOG_FILE, encoding="utf-8") as f:
-            data = json.load(f)
+        if _FORECAST_LOG_CACHE["sig"] != sig or _FORECAST_LOG_CACHE["raw"] is None:
+            _FORECAST_LOG_CACHE["raw"] = FORECAST_LOG_FILE.read_text(encoding="utf-8")
+            _FORECAST_LOG_CACHE["sig"] = sig
+        data = json.loads(_FORECAST_LOG_CACHE["raw"])
         return data if isinstance(data, dict) and "entries" in data else {"entries": {}}
     except Exception:
         return {"entries": {}}
@@ -651,8 +669,11 @@ def _save_forecast_log(data):
         entries = {k: entries[k] for k in keep_keys}
         data["entries"] = entries
     os.makedirs(FORECAST_LOG_FILE.parent, exist_ok=True)
-    with open(FORECAST_LOG_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    raw = json.dumps(data, indent=2)
+    FORECAST_LOG_FILE.write_text(raw, encoding="utf-8")
+    _FORECAST_LOG_CACHE["sig"] = _file_sig(FORECAST_LOG_FILE)
+    _FORECAST_LOG_CACHE["raw"] = raw
+    _SOILING_CACHE.clear()
 
 
 def _opt_float_list(vals, cutoff=None):
@@ -1352,19 +1373,30 @@ MAINT_FILE = BASE / "model" / "maintenance_schedule.json"
 
 def load_maintenance():
     """Returns dict mapping 'YYYY-MM-DD' -> {'date': 'YYYY-MM-DD', 'note': str, 'created_at': str}."""
-    if MAINT_FILE.exists():
-        try:
-            data = json.loads(MAINT_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            pass
+    sig = _file_sig(MAINT_FILE)
+    if sig is None:
+        _MAINT_FILE_CACHE["sig"] = None
+        _MAINT_FILE_CACHE["raw"] = None
+        return {}
+    try:
+        if _MAINT_FILE_CACHE["sig"] != sig or _MAINT_FILE_CACHE["raw"] is None:
+            _MAINT_FILE_CACHE["raw"] = MAINT_FILE.read_text(encoding="utf-8")
+            _MAINT_FILE_CACHE["sig"] = sig
+        data = json.loads(_MAINT_FILE_CACHE["raw"])
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        pass
     return {}
 
 
 def save_maintenance(schedule: dict):
     MAINT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    MAINT_FILE.write_text(json.dumps(schedule, indent=2, ensure_ascii=False), encoding="utf-8")
+    raw = json.dumps(schedule, indent=2, ensure_ascii=False)
+    MAINT_FILE.write_text(raw, encoding="utf-8")
+    _MAINT_FILE_CACHE["sig"] = _file_sig(MAINT_FILE)
+    _MAINT_FILE_CACHE["raw"] = raw
+    _SOILING_CACHE.clear()
 
 
 def format_maint_window(m_info):
@@ -1588,6 +1620,20 @@ def compute_soiling_state(target_date=None):
     leading up to `target_date` using atmospheric AOD as an indirect proxy.
     Resets estimated soiling ONLY upon confirmed completion of a Panel Cleaning operation
     (or natural rain washing >= 1.5 mm). General Maintenance does NOT reset estimated soiling."""
+    today_ts = _munich_now().normalize()
+    eval_ts = (today_ts + pd.Timedelta(days=1)) if target_date is None else pd.Timestamp(target_date).normalize()
+    key = (today_ts.strftime("%Y-%m-%d"), eval_ts.strftime("%Y-%m-%d"), _file_sig(FORECAST_LOG_FILE), _file_sig(MAINT_FILE))
+    cached = _SOILING_CACHE.get(key)
+    if cached is not None:
+        return dict(cached)
+    res = _compute_soiling_state_impl(target_date)
+    if len(_SOILING_CACHE) > 256:
+        _SOILING_CACHE.clear()
+    _SOILING_CACHE[key] = dict(res)
+    return res
+
+
+def _compute_soiling_state_impl(target_date=None):
     now_r = _munich_now()
     today_ts = now_r.normalize()
     eval_ts = (today_ts + pd.Timedelta(days=1)) if target_date is None else pd.Timestamp(target_date).normalize()
