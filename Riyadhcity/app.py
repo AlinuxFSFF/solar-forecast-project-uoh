@@ -177,6 +177,21 @@ def get_clear_sky_clim():
     return fw.clear_sky_climatology(get_full_data())
 
 
+@st.cache_data(show_spinner=False)
+def get_daily_params_table():
+    return sc.daily_params_table(get_full_data())
+
+
+@st.cache_data(show_spinner=False)
+def get_decision_thresholds(tomorrow_str):
+    return sc.historical_decision_thresholds(get_full_data(), date=pd.Timestamp(tomorrow_str))
+
+
+@st.cache_data(show_spinner=False)
+def get_seasonal_ranges(day_str):
+    return sc.seasonal_ranges(get_daily_params_table(), pd.Timestamp(day_str))
+
+
 @st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Riyadh...")
 def get_tomorrow_weather(today_str):
     return fw.fetch_tomorrow(get_clear_sky_clim(), today=today_str)
@@ -216,6 +231,7 @@ def tomorrow_weather(ctx, force=False):
     fail_ts = st.session_state.get("_wx_fail_ts", 0.0)
     if force:
         get_tomorrow_weather.clear()
+        _sync_sequential_log_cached.clear()
         st.session_state.pop("_wx_fail_ts", None)
         st.session_state.pop("_wx_fail_msg", None)
     elif fail_ts and (time.time() - fail_ts) < 60.0:
@@ -242,7 +258,7 @@ def tomorrow_weather(ctx, force=False):
 def context():
     full_df = get_full_data()
     model, meta = get_model()
-    daily_tbl = sc.daily_params_table(full_df)
+    daily_tbl = get_daily_params_table()
     dust_thr = float(daily_tbl["dust"].quantile(sc.DUST_PERCENTILE))
     m = meta.get("metrics", {})
     backtest = {
@@ -254,7 +270,7 @@ def context():
     }
     today = riyadh_today()
     tomorrow = today + pd.Timedelta(days=1)
-    thresholds = sc.historical_decision_thresholds(full_df, date=tomorrow)
+    thresholds = get_decision_thresholds(str(tomorrow.date()))
     return SimpleNamespace(
         full_df=full_df, model=model, meta=meta,
         cap=meta["peak_power_kw"], dust_thr=dust_thr,
@@ -302,20 +318,134 @@ def fmt_acc(m):
     }
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def _sync_sequential_log_cached(today_str, cur_hour, src_tmw, maint_sig, _X_tmw):
+    today = pd.Timestamp(today_str)
+    tomorrow = today + pd.Timedelta(days=1)
+    full_df = get_full_data()
+    model, meta = get_model()
+    pred_tmw = sc.predict(model, _X_tmw, meta["features"])
+    pred_tmw = sc.apply_soiling_to_prediction(pred_tmw, tomorrow)
+    sc.record_day_ahead_forecast(today, tomorrow, _X_tmw, pred_tmw, src_tmw)
+    clim = get_clear_sky_clim()
+    d_cur = pd.Timestamp("2026-10-19")
+    while d_cur <= today:
+        sc.seed_past_sample(model, meta["features"], d_cur, clim=clim, forecast_only=(d_cur > today))
+        d_cur += pd.Timedelta(days=1)
+    return sc.sync_verification_log(today, clim=clim, full_df=full_df)
+
+
 def ensure_sequential_log(ctx):
     """Ensures tomorrow's forecast is saved as pending, completed days (< today, e.g. Oct 19)
     have full 24h Forecast + Actual, today (e.g. Oct 20) has 24h Forecast + live Actual up to current hour,
     and tomorrow (e.g. Oct 21) has 24h Forecast only."""
     X_tmw, src_tmw, _ = tomorrow_weather(ctx)
-    pred_tmw = sc.predict(ctx.model, X_tmw, ctx.meta["features"])
-    pred_tmw = sc.apply_soiling_to_prediction(pred_tmw, ctx.tomorrow)
-    sc.record_day_ahead_forecast(ctx.today, ctx.tomorrow, X_tmw, pred_tmw, src_tmw)
+    cur_hour = int(pd.Timestamp.now(tz=fw.TZ).hour)
+    maint_sig = str(sc.load_maintenance())
+    return _sync_sequential_log_cached(str(ctx.today.date()), cur_hour, src_tmw, maint_sig, X_tmw)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _build_sequential_log_df(today_str, log_sig, maint_sig, seq_more, n_dates, first_date, _verified, _ver_dates):
+    today = pd.Timestamp(today_str)
+    model, meta = get_model()
+    cap = meta["peak_power_kw"]
     clim = get_clear_sky_clim()
-    d_cur = pd.Timestamp("2026-10-19")
-    while d_cur <= ctx.today:
-        sc.seed_past_sample(ctx.model, ctx.meta["features"], d_cur, clim=clim, forecast_only=(d_cur > ctx.today))
-        d_cur += pd.Timedelta(days=1)
-    return sc.sync_verification_log(ctx.today, clim=clim, full_df=ctx.full_df)
+
+    def _fnum(v, dec=2, na="N/A"):
+        return f"{float(v):.{dec}f}" if (v is not None and pd.notna(v) and np.isfinite(v)) else na
+
+    log_rows = []
+    for t_str in _ver_dates:
+        e = _verified[t_str]
+        t_ts = pd.Timestamp(e["target_date"])
+        p_s = pd.Series(np.asarray(e["forecast_kw"], dtype=float))
+        if e.get("actual_kw") is not None:
+            a_s = pd.Series(np.asarray([v if v is not None else np.nan for v in e["actual_kw"]], dtype=float))
+            a_clean = a_s.dropna()
+            wc_s = sc.compute_weather_corrected_forecast(model, meta["features"], e, clim, t_ts)
+            wc_clean = wc_s.dropna() if wc_s is not None else pd.Series(dtype=float)
+            em = sc.metrics(a_s, p_s, cap)
+            last_h = int(e.get("last_actual_hour", 23))
+            status_str = (
+                f"Preliminary Verification (up to {last_h:02d}:00)"
+                if t_ts == today
+                else "Completed (Final Verification)"
+            )
+            if e.get("maintenance_info"):
+                m_inf = e["maintenance_info"]
+                m_lbl = sc.maint_type_label(m_inf)
+                m_w = "24h" if m_inf.get("all_day", True) else sc.format_maint_window(m_inf)
+                m_sym = "✔" if m_inf.get("completed", False) else "🛠"
+                status_str += f" · {m_sym} {m_lbl} ({m_w})"
+            row_item = {
+                "Date": e["target_date"],
+                "Forecast Issued": e["issued_date"],
+                "Status": status_str,
+                "Forecast Energy (kWh)": _fnum(p_s.sum(), 2),
+                "Weather-Corrected (kWh)": _fnum(wc_clean.sum() if len(wc_clean) else np.nan, 2),
+                "Simulated PV Energy (kWh)": _fnum(a_clean.sum() if len(a_clean) else np.nan, 2),
+                "Forecast Peak (kW)": _fnum(p_s.max(), 2),
+                "Simulated PV Peak (kW)": _fnum(a_clean.max() if len(a_clean) else np.nan, 2),
+                "Accuracy (%)": _fnum(em["accuracy"], 2),
+                "MAE (kW)": _fnum(em["mae"], 2),
+                "RMSE (kW)": _fnum(em["rmse"], 2),
+                "MAPE (%)": _fnum(em["mape"], 2),
+                "R²": _fnum(em["r2"], 4),
+            }
+        else:
+            st_f = "Verification Pending (Upcoming Day)"
+            if e.get("maintenance_info"):
+                m_inf = e["maintenance_info"]
+                m_lbl = sc.maint_type_label(m_inf)
+                m_w = "24h" if m_inf.get("all_day", True) else sc.format_maint_window(m_inf)
+                m_sym = "✔" if m_inf.get("completed", False) else "🛠"
+                st_f += f" · {m_sym} {m_lbl} ({m_w})"
+            row_item = {
+                "Date": e["target_date"],
+                "Forecast Issued": e["issued_date"],
+                "Status": st_f,
+                "Forecast Energy (kWh)": _fnum(p_s.sum(), 2),
+                "Weather-Corrected (kWh)": "Pending",
+                "Simulated PV Energy (kWh)": "Pending",
+                "Forecast Peak (kW)": _fnum(p_s.max(), 2),
+                "Simulated PV Peak (kW)": "Pending",
+                "Accuracy (%)": "N/A",
+                "MAE (kW)": "N/A",
+                "RMSE (kW)": "N/A",
+                "MAPE (%)": "N/A",
+                "R²": "N/A",
+            }
+        if seq_more:
+            fc_cld = np.asarray(e.get("forecast_cloud") or [np.nan] * 24, dtype=float)
+            fc_hum = np.asarray(e.get("forecast_humidity") or [np.nan] * 24, dtype=float)
+            fc_wnd = np.asarray(e.get("forecast_wind") or [np.nan] * 24, dtype=float)
+            fc_dst = np.asarray(e.get("forecast_dust") or [np.nan] * 24, dtype=float)
+            fc_rnp = np.asarray(e.get("forecast_rain_prob") or [0.0] * 24, dtype=float)
+            row_item["Forecast Cloud Cover (%)"] = _fnum(np.nanmean(fc_cld) if np.any(~np.isnan(fc_cld)) else np.nan, 1)
+            row_item["Forecast Humidity (%)"] = _fnum(np.nanmean(fc_hum) if np.any(~np.isnan(fc_hum)) else np.nan, 1)
+            row_item["Forecast Wind Speed (m/s)"] = _fnum(np.nanmean(fc_wnd) if np.any(~np.isnan(fc_wnd)) else np.nan, 2)
+            row_item["Forecast Atmospheric Dust (AOD 550 nm)"] = _fnum(np.nanmean(fc_dst) if np.any(~np.isnan(fc_dst)) else np.nan, 2)
+            row_item["Forecast Precipitation Probability (%)"] = _fnum(np.nanmax(fc_rnp) if np.any(~np.isnan(fc_rnp)) else 0.0, 0)
+            if e.get("actual_kw") is not None:
+                ac_cld = np.asarray([v if v is not None else np.nan for v in (e.get("actual_cloud") or [np.nan] * 24)], dtype=float)
+                ac_hum = np.asarray([v if v is not None else np.nan for v in (e.get("actual_humidity") or [np.nan] * 24)], dtype=float)
+                ac_wnd = np.asarray([v if v is not None else np.nan for v in (e.get("actual_wind") or [np.nan] * 24)], dtype=float)
+                ac_dst = np.asarray([v if v is not None else np.nan for v in (e.get("actual_dust") or [np.nan] * 24)], dtype=float)
+                ac_rnm = np.asarray([v if v is not None else np.nan for v in (e.get("actual_rain_mm") or [np.nan] * 24)], dtype=float)
+                row_item["Observed Cloud Cover (%)"] = _fnum(np.nanmean(ac_cld) if np.any(~np.isnan(ac_cld)) else np.nan, 1)
+                row_item["Observed Humidity (%)"] = _fnum(np.nanmean(ac_hum) if np.any(~np.isnan(ac_hum)) else np.nan, 1)
+                row_item["Observed Wind Speed (m/s)"] = _fnum(np.nanmean(ac_wnd) if np.any(~np.isnan(ac_wnd)) else np.nan, 2)
+                row_item["Observed Atmospheric Dust (AOD 550 nm)"] = _fnum(np.nanmean(ac_dst) if np.any(~np.isnan(ac_dst)) else np.nan, 2)
+                row_item["Observed Precipitation (mm)"] = _fnum(np.nansum(ac_rnm) if np.any(~np.isnan(ac_rnm)) else np.nan, 2)
+            else:
+                row_item["Observed Cloud Cover (%)"] = "N/A"
+                row_item["Observed Humidity (%)"] = "N/A"
+                row_item["Observed Wind Speed (m/s)"] = "N/A"
+                row_item["Observed Atmospheric Dust (AOD 550 nm)"] = "N/A"
+                row_item["Observed Precipitation (mm)"] = "N/A"
+        log_rows.append(row_item)
+    return pd.DataFrame(log_rows)
 
 
 # ------------------------------------------------------------------ UI helpers
@@ -744,7 +874,7 @@ def page_forecast(ctx):
         header("Forecast Module — Tomorrow's Forecast (Day-Ahead)",
                f"{sc.STATION['name']} &nbsp;·&nbsp; {fmt_day(day)}")
 
-    ranges = sc.seasonal_ranges(ctx.daily_tbl, day)
+    ranges = get_seasonal_ranges(str(day.date()))
     if st.session_state.get("fc_day") != day:
         st.session_state["fc_day"] = day
         cb_fetch_weather(ctx, ranges, force=False)
@@ -845,9 +975,12 @@ def render_forecast_results(ctx, day, base_X, base_src, res):
     with r2:
         fc_chart = chart_selector("fc_chart_mode", FC_CHART_MODES)
     with r3:
-        pdf = sc.make_pdf(day, kpis, Xs, pred, clear, None, note)
-        st.download_button("Export PDF", pdf, file_name=f"solar_forecast_{day:%Y-%m-%d}.pdf",
-                           mime="application/pdf", width="stretch", type="primary", key="pdf_fc")
+        st.download_button(
+            "Export PDF",
+            data=lambda: sc.make_pdf(day, kpis, Xs, pred, clear, None, note),
+            file_name=f"solar_forecast_{day:%Y-%m-%d}.pdf",
+            mime="application/pdf", width="stretch", type="primary", key="pdf_fc",
+        )
     c1, c2, c3, c4 = st.columns(4)
     with c1:
         kpi(kpis["Peak Production Period"], "Peak Production Period", top=BLUE)
@@ -1164,100 +1297,14 @@ def page_verification(ctx):
         with s_ch2:
             seq_more = st.toggle("More details", value=False, key="ver_seq_more_details")
 
-        def _fnum(v, dec=2, na="N/A"):
-            return f"{float(v):.{dec}f}" if (v is not None and pd.notna(v) and np.isfinite(v)) else na
-
-        log_rows = []
-        for t_str in ver_dates:
-            e = verified[t_str]
-            t_ts = pd.Timestamp(e["target_date"])
-            p_s = pd.Series(np.asarray(e["forecast_kw"], dtype=float))
-            if e.get("actual_kw") is not None:
-                a_s = pd.Series(np.asarray([v if v is not None else np.nan for v in e["actual_kw"]], dtype=float))
-                a_clean = a_s.dropna()
-                wc_s = sc.compute_weather_corrected_forecast(ctx.model, ctx.meta["features"], e, clim, t_ts)
-                wc_clean = wc_s.dropna() if wc_s is not None else pd.Series(dtype=float)
-                em = sc.metrics(a_s, p_s, ctx.cap)
-                last_h = int(e.get("last_actual_hour", 23))
-                status_str = (
-                    f"Preliminary Verification (up to {last_h:02d}:00)"
-                    if t_ts == ctx.today
-                    else "Completed (Final Verification)"
-                )
-                if e.get("maintenance_info"):
-                    m_inf = e["maintenance_info"]
-                    m_lbl = sc.maint_type_label(m_inf)
-                    m_w = "24h" if m_inf.get("all_day", True) else sc.format_maint_window(m_inf)
-                    m_sym = "✔" if m_inf.get("completed", False) else "🛠"
-                    status_str += f" · {m_sym} {m_lbl} ({m_w})"
-                row_item = {
-                    "Date": e["target_date"],
-                    "Forecast Issued": e["issued_date"],
-                    "Status": status_str,
-                    "Forecast Energy (kWh)": _fnum(p_s.sum(), 2),
-                    "Weather-Corrected (kWh)": _fnum(wc_clean.sum() if len(wc_clean) else np.nan, 2),
-                    "Simulated PV Energy (kWh)": _fnum(a_clean.sum() if len(a_clean) else np.nan, 2),
-                    "Forecast Peak (kW)": _fnum(p_s.max(), 2),
-                    "Simulated PV Peak (kW)": _fnum(a_clean.max() if len(a_clean) else np.nan, 2),
-                    "Accuracy (%)": _fnum(em["accuracy"], 2),
-                    "MAE (kW)": _fnum(em["mae"], 2),
-                    "RMSE (kW)": _fnum(em["rmse"], 2),
-                    "MAPE (%)": _fnum(em["mape"], 2),
-                    "R²": _fnum(em["r2"], 4),
-                }
-            else:
-                st_f = "Verification Pending (Upcoming Day)"
-                if e.get("maintenance_info"):
-                    m_inf = e["maintenance_info"]
-                    m_lbl = sc.maint_type_label(m_inf)
-                    m_w = "24h" if m_inf.get("all_day", True) else sc.format_maint_window(m_inf)
-                    m_sym = "✔" if m_inf.get("completed", False) else "🛠"
-                    st_f += f" · {m_sym} {m_lbl} ({m_w})"
-                row_item = {
-                    "Date": e["target_date"],
-                    "Forecast Issued": e["issued_date"],
-                    "Status": st_f,
-                    "Forecast Energy (kWh)": _fnum(p_s.sum(), 2),
-                    "Weather-Corrected (kWh)": "Pending",
-                    "Simulated PV Energy (kWh)": "Pending",
-                    "Forecast Peak (kW)": _fnum(p_s.max(), 2),
-                    "Simulated PV Peak (kW)": "Pending",
-                    "Accuracy (%)": "N/A",
-                    "MAE (kW)": "N/A",
-                    "RMSE (kW)": "N/A",
-                    "MAPE (%)": "N/A",
-                    "R²": "N/A",
-                }
-            if seq_more:
-                fc_cld = np.asarray(e.get("forecast_cloud") or [np.nan] * 24, dtype=float)
-                fc_hum = np.asarray(e.get("forecast_humidity") or [np.nan] * 24, dtype=float)
-                fc_wnd = np.asarray(e.get("forecast_wind") or [np.nan] * 24, dtype=float)
-                fc_dst = np.asarray(e.get("forecast_dust") or [np.nan] * 24, dtype=float)
-                fc_rnp = np.asarray(e.get("forecast_rain_prob") or [0.0] * 24, dtype=float)
-                row_item["Forecast Cloud Cover (%)"] = _fnum(np.nanmean(fc_cld) if np.any(~np.isnan(fc_cld)) else np.nan, 1)
-                row_item["Forecast Humidity (%)"] = _fnum(np.nanmean(fc_hum) if np.any(~np.isnan(fc_hum)) else np.nan, 1)
-                row_item["Forecast Wind Speed (m/s)"] = _fnum(np.nanmean(fc_wnd) if np.any(~np.isnan(fc_wnd)) else np.nan, 2)
-                row_item["Forecast Atmospheric Dust (AOD 550 nm)"] = _fnum(np.nanmean(fc_dst) if np.any(~np.isnan(fc_dst)) else np.nan, 2)
-                row_item["Forecast Precipitation Probability (%)"] = _fnum(np.nanmax(fc_rnp) if np.any(~np.isnan(fc_rnp)) else 0.0, 0)
-                if e.get("actual_kw") is not None:
-                    ac_cld = np.asarray([v if v is not None else np.nan for v in (e.get("actual_cloud") or [np.nan] * 24)], dtype=float)
-                    ac_hum = np.asarray([v if v is not None else np.nan for v in (e.get("actual_humidity") or [np.nan] * 24)], dtype=float)
-                    ac_wnd = np.asarray([v if v is not None else np.nan for v in (e.get("actual_wind") or [np.nan] * 24)], dtype=float)
-                    ac_dst = np.asarray([v if v is not None else np.nan for v in (e.get("actual_dust") or [np.nan] * 24)], dtype=float)
-                    ac_rnm = np.asarray([v if v is not None else np.nan for v in (e.get("actual_rain_mm") or [np.nan] * 24)], dtype=float)
-                    row_item["Observed Cloud Cover (%)"] = _fnum(np.nanmean(ac_cld) if np.any(~np.isnan(ac_cld)) else np.nan, 1)
-                    row_item["Observed Humidity (%)"] = _fnum(np.nanmean(ac_hum) if np.any(~np.isnan(ac_hum)) else np.nan, 1)
-                    row_item["Observed Wind Speed (m/s)"] = _fnum(np.nanmean(ac_wnd) if np.any(~np.isnan(ac_wnd)) else np.nan, 2)
-                    row_item["Observed Atmospheric Dust (AOD 550 nm)"] = _fnum(np.nanmean(ac_dst) if np.any(~np.isnan(ac_dst)) else np.nan, 2)
-                    row_item["Observed Precipitation (mm)"] = _fnum(np.nansum(ac_rnm) if np.any(~np.isnan(ac_rnm)) else np.nan, 2)
-                else:
-                    row_item["Observed Cloud Cover (%)"] = "N/A"
-                    row_item["Observed Humidity (%)"] = "N/A"
-                    row_item["Observed Wind Speed (m/s)"] = "N/A"
-                    row_item["Observed Atmospheric Dust (AOD 550 nm)"] = "N/A"
-                    row_item["Observed Precipitation (mm)"] = "N/A"
-            log_rows.append(row_item)
-        st.dataframe(pd.DataFrame(log_rows), width="stretch", hide_index=True)
+        log_sig = sc._file_sig(sc.FORECAST_LOG_FILE)
+        maint_sig = sc._file_sig(sc.MAINT_FILE)
+        seq_df = _build_sequential_log_df(
+            str(ctx.today.date()), log_sig, maint_sig, bool(seq_more),
+            len(ver_dates), ver_dates[0] if ver_dates else "",
+            verified, ver_dates,
+        )
+        st.dataframe(seq_df, width="stretch", hide_index=True)
 
     with st.expander("Metric Definitions & Verification Methodology", expanded=False):
         daylight_note = f", {ver_m['daylight_hours']} active hours for selected day" if ver_m is not None else ""
@@ -1891,7 +1938,7 @@ def page_reports(ctx):
             details = st.toggle("Show weather details", value=False, key="report_details")
         b1.download_button(
             "Download PDF",
-            sc.make_pdf(
+            data=lambda: sc.make_pdf(
                 day, kpis, Xday, pred, clear, actual,
                 note if details else summary_note, actual_inputs,
                 include_details=details, weather_corrected=wc_pred,
