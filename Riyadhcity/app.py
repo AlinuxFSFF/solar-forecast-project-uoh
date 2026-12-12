@@ -1076,20 +1076,20 @@ def page_verification(ctx):
                 "Error (kW)": _fmt_series_display(resid.values, 2),
                 "Forecast Irradiance (W/m²)": _fmt_series_display(_opt_arr("forecast_irr"), 0),
                 "Observed Irradiance (W/m²)": _fmt_series_display(_opt_arr("actual_irr"), 0),
-                "Forecast Temp (°C)": _fmt_series_display(_opt_arr("forecast_temp"), 1),
-                "Observed Temp (°C)": _fmt_series_display(_opt_arr("actual_temp"), 1),
+                "Forecast Temperature (°C)": _fmt_series_display(_opt_arr("forecast_temp"), 1),
+                "Observed Temperature (°C)": _fmt_series_display(_opt_arr("actual_temp"), 1),
             }
             if more_details:
-                tbl_data["Forecast Cloud (%)"] = _fmt_series_display(_opt_arr("forecast_cloud"), 0)
-                tbl_data["Observed Cloud (%)"] = _fmt_series_display(_opt_arr("actual_cloud"), 0)
+                tbl_data["Forecast Cloud Cover (%)"] = _fmt_series_display(_opt_arr("forecast_cloud"), 0)
+                tbl_data["Observed Cloud Cover (%)"] = _fmt_series_display(_opt_arr("actual_cloud"), 0)
                 tbl_data["Forecast Humidity (%)"] = _fmt_series_display(_opt_arr("forecast_humidity"), 0)
                 tbl_data["Observed Humidity (%)"] = _fmt_series_display(_opt_arr("actual_humidity"), 0)
-                tbl_data["Forecast Wind 2m (m/s)"] = _fmt_series_display(_opt_arr("forecast_wind"), 2)
-                tbl_data["Observed Wind 2m (m/s)"] = _fmt_series_display(_opt_arr("actual_wind"), 2)
-                tbl_data["Forecast AOD (550nm)"] = _fmt_series_display(_opt_arr("forecast_dust"), 2)
-                tbl_data["Observed AOD (550nm)"] = _fmt_series_display(_opt_arr("actual_dust"), 2)
-                tbl_data["Forecast Precip. Prob. (%)"] = _fmt_series_display(_opt_arr("forecast_rain_prob"), 0)
-                tbl_data["Observed Precip. (mm)"] = _fmt_series_display(_opt_arr("actual_rain_mm"), 2)
+                tbl_data["Forecast Wind Speed (m/s)"] = _fmt_series_display(_opt_arr("forecast_wind"), 2)
+                tbl_data["Observed Wind Speed (m/s)"] = _fmt_series_display(_opt_arr("actual_wind"), 2)
+                tbl_data["Forecast Atmospheric Dust (AOD 550 nm)"] = _fmt_series_display(_opt_arr("forecast_dust"), 2)
+                tbl_data["Observed Atmospheric Dust (AOD 550 nm)"] = _fmt_series_display(_opt_arr("actual_dust"), 2)
+                tbl_data["Forecast Precipitation Probability (%)"] = _fmt_series_display(_opt_arr("forecast_rain_prob"), 0)
+                tbl_data["Observed Precipitation (mm)"] = _fmt_series_display(_opt_arr("actual_rain_mm"), 2)
             tbl = pd.DataFrame(tbl_data)
             st.dataframe(tbl, width="stretch", hide_index=True, height=280)
     else:
@@ -1121,14 +1121,14 @@ def page_verification(ctx):
                 "Weather-Corrected (kW)": ["N/A"] * 24,
                 "Simulated PV Production (kW)": ["N/A"] * 24,
                 "Forecast Irradiance (W/m²)": _fmt_series_display(entry["forecast_irr"], 0),
-                "Forecast Temp (°C)": _fmt_series_display(entry["forecast_temp"], 1),
+                "Forecast Temperature (°C)": _fmt_series_display(entry["forecast_temp"], 1),
             }
             if more_details:
-                tbl_data["Forecast Cloud (%)"] = _fmt_series_display(entry.get("forecast_cloud") or [np.nan] * 24, 0)
+                tbl_data["Forecast Cloud Cover (%)"] = _fmt_series_display(entry.get("forecast_cloud") or [np.nan] * 24, 0)
                 tbl_data["Forecast Humidity (%)"] = _fmt_series_display(entry.get("forecast_humidity") or [np.nan] * 24, 0)
-                tbl_data["Forecast Wind 2m (m/s)"] = _fmt_series_display(entry.get("forecast_wind") or [np.nan] * 24, 2)
-                tbl_data["Forecast AOD (550nm)"] = _fmt_series_display(entry.get("forecast_dust") or [np.nan] * 24, 2)
-                tbl_data["Forecast Precip. Prob. (%)"] = _fmt_series_display(entry.get("forecast_rain_prob") or [0.0] * 24, 0)
+                tbl_data["Forecast Wind Speed (m/s)"] = _fmt_series_display(entry.get("forecast_wind") or [np.nan] * 24, 2)
+                tbl_data["Forecast Atmospheric Dust (AOD 550 nm)"] = _fmt_series_display(entry.get("forecast_dust") or [np.nan] * 24, 2)
+                tbl_data["Forecast Precipitation Probability (%)"] = _fmt_series_display(entry.get("forecast_rain_prob") or [0.0] * 24, 0)
             tbl = pd.DataFrame(tbl_data)
             st.dataframe(tbl, width="stretch", hide_index=True, height=280)
 
@@ -1209,28 +1209,28 @@ def page_verification(ctx):
                 fc_wnd = np.asarray(e.get("forecast_wind") or [np.nan] * 24, dtype=float)
                 fc_dst = np.asarray(e.get("forecast_dust") or [np.nan] * 24, dtype=float)
                 fc_rnp = np.asarray(e.get("forecast_rain_prob") or [0.0] * 24, dtype=float)
-                row_item["Forecast Cloud (%)"] = _fnum(np.nanmean(fc_cld) if np.any(~np.isnan(fc_cld)) else np.nan, 1)
+                row_item["Forecast Cloud Cover (%)"] = _fnum(np.nanmean(fc_cld) if np.any(~np.isnan(fc_cld)) else np.nan, 1)
                 row_item["Forecast Humidity (%)"] = _fnum(np.nanmean(fc_hum) if np.any(~np.isnan(fc_hum)) else np.nan, 1)
-                row_item["Forecast Wind 2m (m/s)"] = _fnum(np.nanmean(fc_wnd) if np.any(~np.isnan(fc_wnd)) else np.nan, 2)
-                row_item["Forecast AOD (550nm)"] = _fnum(np.nanmean(fc_dst) if np.any(~np.isnan(fc_dst)) else np.nan, 2)
-                row_item["Forecast Precip. Prob. (%)"] = _fnum(np.nanmax(fc_rnp) if np.any(~np.isnan(fc_rnp)) else 0.0, 0)
+                row_item["Forecast Wind Speed (m/s)"] = _fnum(np.nanmean(fc_wnd) if np.any(~np.isnan(fc_wnd)) else np.nan, 2)
+                row_item["Forecast Atmospheric Dust (AOD 550 nm)"] = _fnum(np.nanmean(fc_dst) if np.any(~np.isnan(fc_dst)) else np.nan, 2)
+                row_item["Forecast Precipitation Probability (%)"] = _fnum(np.nanmax(fc_rnp) if np.any(~np.isnan(fc_rnp)) else 0.0, 0)
                 if e.get("actual_kw") is not None:
                     ac_cld = np.asarray([v if v is not None else np.nan for v in (e.get("actual_cloud") or [np.nan] * 24)], dtype=float)
                     ac_hum = np.asarray([v if v is not None else np.nan for v in (e.get("actual_humidity") or [np.nan] * 24)], dtype=float)
                     ac_wnd = np.asarray([v if v is not None else np.nan for v in (e.get("actual_wind") or [np.nan] * 24)], dtype=float)
                     ac_dst = np.asarray([v if v is not None else np.nan for v in (e.get("actual_dust") or [np.nan] * 24)], dtype=float)
                     ac_rnm = np.asarray([v if v is not None else np.nan for v in (e.get("actual_rain_mm") or [np.nan] * 24)], dtype=float)
-                    row_item["Observed Cloud (%)"] = _fnum(np.nanmean(ac_cld) if np.any(~np.isnan(ac_cld)) else np.nan, 1)
+                    row_item["Observed Cloud Cover (%)"] = _fnum(np.nanmean(ac_cld) if np.any(~np.isnan(ac_cld)) else np.nan, 1)
                     row_item["Observed Humidity (%)"] = _fnum(np.nanmean(ac_hum) if np.any(~np.isnan(ac_hum)) else np.nan, 1)
-                    row_item["Observed Wind 2m (m/s)"] = _fnum(np.nanmean(ac_wnd) if np.any(~np.isnan(ac_wnd)) else np.nan, 2)
-                    row_item["Observed AOD (550nm)"] = _fnum(np.nanmean(ac_dst) if np.any(~np.isnan(ac_dst)) else np.nan, 2)
-                    row_item["Observed Precip. (mm)"] = _fnum(np.nansum(ac_rnm) if np.any(~np.isnan(ac_rnm)) else np.nan, 2)
+                    row_item["Observed Wind Speed (m/s)"] = _fnum(np.nanmean(ac_wnd) if np.any(~np.isnan(ac_wnd)) else np.nan, 2)
+                    row_item["Observed Atmospheric Dust (AOD 550 nm)"] = _fnum(np.nanmean(ac_dst) if np.any(~np.isnan(ac_dst)) else np.nan, 2)
+                    row_item["Observed Precipitation (mm)"] = _fnum(np.nansum(ac_rnm) if np.any(~np.isnan(ac_rnm)) else np.nan, 2)
                 else:
-                    row_item["Observed Cloud (%)"] = "N/A"
+                    row_item["Observed Cloud Cover (%)"] = "N/A"
                     row_item["Observed Humidity (%)"] = "N/A"
-                    row_item["Observed Wind 2m (m/s)"] = "N/A"
-                    row_item["Observed AOD (550nm)"] = "N/A"
-                    row_item["Observed Precip. (mm)"] = "N/A"
+                    row_item["Observed Wind Speed (m/s)"] = "N/A"
+                    row_item["Observed Atmospheric Dust (AOD 550 nm)"] = "N/A"
+                    row_item["Observed Precipitation (mm)"] = "N/A"
             log_rows.append(row_item)
         st.dataframe(pd.DataFrame(log_rows), width="stretch", hide_index=True)
 
@@ -1825,18 +1825,18 @@ def page_reports(ctx):
         "Production Data Type": ["Simulated (Virtual Plant)"] * 24,
         "Forecast Irradiance (W/m²)": _fmt_series_display(Xday["Irradiance"].values, 0, "Not Available"),
         "Observed Irradiance (W/m²)": _fmt_series_display(actual_inputs["Irradiance"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
-        "Forecast Temp (°C)": _fmt_series_display(Xday["Temperature"].values, 1, "Not Available"),
-        "Observed Temp (°C)": _fmt_series_display(actual_inputs["Temperature"].values if actual_inputs is not None else [np.nan] * 24, 1, na_prod_lbl),
-        "Forecast Cloud (%)": _fmt_series_display(Xday["Cloud Cover"].values, 0, "Not Available"),
-        "Observed Cloud (%)": _fmt_series_display(actual_inputs["Cloud Cover"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
+        "Forecast Temperature (°C)": _fmt_series_display(Xday["Temperature"].values, 1, "Not Available"),
+        "Observed Temperature (°C)": _fmt_series_display(actual_inputs["Temperature"].values if actual_inputs is not None else [np.nan] * 24, 1, na_prod_lbl),
+        "Forecast Cloud Cover (%)": _fmt_series_display(Xday["Cloud Cover"].values, 0, "Not Available"),
+        "Observed Cloud Cover (%)": _fmt_series_display(actual_inputs["Cloud Cover"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
         "Forecast Humidity (%)": _fmt_series_display(Xday["Humidity"].values, 0, "Not Available"),
         "Observed Humidity (%)": _fmt_series_display(actual_inputs["Humidity"].values if actual_inputs is not None else [np.nan] * 24, 0, na_prod_lbl),
-        "Forecast Wind 2m (m/s)": _fmt_series_display(Xday["Wind Speed"].values, 2, "Not Available"),
-        "Observed Wind 2m (m/s)": _fmt_series_display(actual_inputs["Wind Speed"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
-        "Forecast AOD (550nm)": _fmt_series_display(Xday["Dust"].values, 2, "Not Available"),
-        "Observed AOD (550nm)": _fmt_series_display(actual_inputs["Dust"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
-        "Forecast Precip. Prob. (%)": _fmt_series_display(Xday["Rain Prob"].values, 0, "Not Available"),
-        "Observed Precip. (mm)": _fmt_series_display(actual_inputs["Rain mm"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
+        "Forecast Wind Speed (m/s)": _fmt_series_display(Xday["Wind Speed"].values, 2, "Not Available"),
+        "Observed Wind Speed (m/s)": _fmt_series_display(actual_inputs["Wind Speed"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
+        "Forecast Atmospheric Dust (AOD 550 nm)": _fmt_series_display(Xday["Dust"].values, 2, "Not Available"),
+        "Observed Atmospheric Dust (AOD 550 nm)": _fmt_series_display(actual_inputs["Dust"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
+        "Forecast Precipitation Probability (%)": _fmt_series_display(Xday["Rain Prob"].values, 0, "Not Available"),
+        "Observed Precipitation (mm)": _fmt_series_display(actual_inputs["Rain mm"].values if actual_inputs is not None else [np.nan] * 24, 2, na_prod_lbl),
     }
     table = pd.DataFrame(table_data)
 
