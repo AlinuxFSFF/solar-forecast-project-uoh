@@ -1925,9 +1925,9 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     tz_label = f"{STATION.get('city', 'Local')} local time ({tz_clean})"
     cap = get_station_capacity()
 
-    fig.text(0.055, 0.945, "SolarForecast - Day-Ahead Generation & Verification Report", fontsize=15.5, fontweight="bold", color=navy, zorder=3)
-    fig.text(0.055, 0.919, f"{city_name} · {pd.Timestamp(date):%A, %d %B %Y} · {tz_label} · Virtual Plant: {cap:,.0f} kWp (Simulated PV Production)",
-             fontsize=9.0, color=text_muted, zorder=3)
+    fig.text(0.052, 0.946, "SolarForecast - Day-Ahead Generation & Verification Report", fontsize=15.0, fontweight="bold", color=navy, zorder=3)
+    fig.text(0.052, 0.919, f"{city_name} · {pd.Timestamp(date):%A, %d %B %Y} · {tz_label} · Virtual Plant: {cap:,.0f} kWp (Simulated PV Production)",
+             fontsize=8.3, color=text_muted, zorder=3)
 
     tag_box = patches.FancyBboxPatch(
         (0.775, 0.919), 0.17, 0.045,
@@ -1941,10 +1941,10 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     )
     fig.patches.append(tag_box)
     if actual is not None and actual.notna().any():
-        tag_text = "PRELIMINARY VERIF." if is_preliminary else "FINAL VERIFICATION"
+        tag_text = "PRELIMINARY VERIFICATION" if is_preliminary else "FINAL VERIFICATION"
     else:
         tag_text = "DAY-AHEAD FORECAST"
-    fig.text(0.86, 0.941, tag_text, fontsize=8.2, fontweight="bold", color=blue, ha="center", va="center", zorder=3)
+    fig.text(0.86, 0.941, tag_text, fontsize=7.4 if len(tag_text) > 20 else 8.2, fontweight="bold", color=blue, ha="center", va="center", zorder=3)
 
     # 2. KPI Cards Row (6 Cards)
     full_kpis = dict(kpis)
@@ -1972,8 +1972,9 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     total_w = 0.92
     gap = 0.012
     card_w = (total_w - (n_cards - 1) * gap) / n_cards
-    card_h = 0.086
-    card_y = 0.806
+    card_h = 0.088
+    card_y = 0.805
+    width_scale = min(1.0, card_w / 0.1433)
 
     for idx, (label, val) in enumerate(kpi_items):
         cx = left_m + idx * (card_w + gap)
@@ -2014,23 +2015,50 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
             .replace("PEAK PRODUCTION PERIOD", "PEAK PERIOD")
             .replace("ESTIMATED PANEL CLEANLINESS", "EST. CLEANLINESS")
         )
-        fig.text(cx + 0.007, card_y + card_h - 0.018, clean_lbl, fontsize=7.5, fontweight="bold", color=text_muted, zorder=3)
+        fig.text(
+            cx + 0.007, card_y + card_h - 0.010, clean_lbl,
+            fontsize=6.9 * width_scale, fontweight="bold", color=text_muted,
+            va="top", zorder=3,
+        )
 
-        wrapped_val = "\n".join(textwrap.wrap(val, width=17)) if len(val) > 16 else val
-        val_lines = wrapped_val.count("\n") + 1
-
-        if val_lines > 1:
-            val_fontsize = 9.0
-            val_y = card_y + 0.034
+        clean_val = _clean_pdf_text(val).strip()
+        if len(clean_val) <= 11:
+            wrapped_val = clean_val
+            val_fontsize = 12.6 * width_scale
+            linespacing = 1.15
+        elif len(clean_val) <= 13:
+            wrapped_val = clean_val
+            val_fontsize = 11.0 * width_scale
+            linespacing = 1.15
         else:
-            val_fontsize = 11.8 if len(val) > 11 else 13.2
-            val_y = card_y + 0.026
+            wrap_w = max(12, int(round(15 * width_scale)))
+            val_wrapped_lines = textwrap.wrap(clean_val, width=wrap_w, break_long_words=True, break_on_hyphens=True)
+            if len(val_wrapped_lines) > 3:
+                wrap_w = max(15, int(round(19 * width_scale)))
+                val_wrapped_lines = textwrap.wrap(clean_val, width=wrap_w, break_long_words=True, break_on_hyphens=True)[:3]
+            val_lines = len(val_wrapped_lines)
+            max_line_len = max(len(ln) for ln in val_wrapped_lines)
+            wrapped_val = "\n".join(val_wrapped_lines)
+            if val_lines == 1:
+                val_fontsize = 9.6 * width_scale
+                linespacing = 1.15
+            elif val_lines == 2:
+                val_fontsize = (9.3 if max_line_len <= 14 else 8.5) * width_scale
+                linespacing = 1.15
+            else:
+                val_fontsize = (7.6 if max_line_len <= 16 else 7.0) * width_scale
+                linespacing = 1.08
 
-        fig.text(cx + 0.007, val_y, wrapped_val, fontsize=val_fontsize, fontweight="bold", color=navy, va="center", zorder=3)
+        val_y = card_y + 0.031
+        fig.text(
+            cx + 0.007, val_y, wrapped_val,
+            fontsize=val_fontsize, fontweight="bold", color=navy,
+            va="center", linespacing=linespacing, zorder=3,
+        )
 
     # 3. Chart Container Card
     chart_box = patches.FancyBboxPatch(
-        (0.04, 0.335), 0.92, 0.457,
+        (0.04, 0.336), 0.92, 0.456,
         boxstyle="square,pad=0",
         facecolor="#FFFFFF",
         edgecolor=border,
@@ -2043,7 +2071,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
 
     fig.text(0.055, 0.764, "Hourly Power Generation Profile (Day-Ahead 00:00–23:00)", fontsize=12, fontweight="bold", color=navy, zorder=3)
 
-    ax = fig.add_axes([0.08, 0.382, 0.86, 0.36], zorder=5)
+    ax = fig.add_axes([0.08, 0.384, 0.86, 0.356], zorder=5)
     ax.set_facecolor("#FCFDFF")
 
     hrs_idx = Xday.index.hour
@@ -2078,7 +2106,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
         top_candidates.append(float(np.nanmax(weather_corrected.values)))
     if actual is not None and actual.notna().any():
         top_candidates.append(float(np.nanmax(actual.values)))
-    ax.set_ylim(0, max(max(top_candidates) * 1.15, 1.0))
+    ax.set_ylim(0, max(max(top_candidates) * 1.24, 1.0))
     ax.grid(axis="y", color="#D5DFEC", linestyle="--", linewidth=0.8, alpha=0.9)
     ax.grid(axis="x", visible=False)
 
@@ -2118,26 +2146,26 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
             ["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]],
         ]
         if has_wc:
-            cell_data.append(["Weather-Corr. (kW)"] + [f"{w:.1f}" if np.isfinite(w) else "N/A" for w in weather_corrected.values[day_mask]])
+            cell_data.append(["Weather-Corrected (kW)"] + [f"{w:.1f}" if np.isfinite(w) else "N/A" for w in weather_corrected.values[day_mask]])
         cell_data.extend([
             ["Simulated PV (kW)"] + [f"{a:.1f}" if np.isfinite(a) else "N/A" for a in actual.values[day_mask]],
             ["Irradiance (W/m²)"] + [f"{i:.0f}" for i in irrs],
-            ["Temp (°C)"] + [f"{t:.1f}" for t in temps],
-            ["Cloud (%)"] + [f"{c:.0f}" for c in clouds],
+            ["Temperature (°C)"] + [f"{t:.1f}" for t in temps],
+            ["Cloud Cover (%)"] + [f"{c:.0f}" for c in clouds],
         ])
     elif include_details:
         cell_data = [
             ["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]],
             ["Irradiance (W/m²)"] + [f"{i:.0f}" for i in irrs],
-            ["Temp (°C)"] + [f"{t:.1f}" for t in temps],
-            ["Cloud (%)"] + [f"{c:.0f}" for c in clouds],
+            ["Temperature (°C)"] + [f"{t:.1f}" for t in temps],
+            ["Cloud Cover (%)"] + [f"{c:.0f}" for c in clouds],
         ]
     elif has_sim:
         cell_data = [
             ["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]],
         ]
         if has_wc:
-            cell_data.append(["Weather-Corr. (kW)"] + [f"{w:.1f}" if np.isfinite(w) else "N/A" for w in weather_corrected.values[day_mask]])
+            cell_data.append(["Weather-Corrected (kW)"] + [f"{w:.1f}" if np.isfinite(w) else "N/A" for w in weather_corrected.values[day_mask]])
         cell_data.append(["Simulated PV (kW)"] + [f"{a:.1f}" if np.isfinite(a) else "N/A" for a in actual.values[day_mask]])
     else:
         cell_data = [["Forecast (kW)"] + [f"{p:.1f}" for p in pred.values[day_mask]]]
@@ -2148,7 +2176,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     tax = fig.add_axes([0.05, 0.122, 0.90, 0.19], zorder=5)
     tax.axis("off")
 
-    col_w0 = 0.15
+    col_w0 = 0.175
     col_w_rest = (1.0 - col_w0) / (n_cols - 1)
     col_widths = [col_w0] + [col_w_rest] * (n_cols - 1)
 
@@ -2178,7 +2206,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
 
     # 5. Footer Metadata & Daily Summary Card
     footer_box = patches.FancyBboxPatch(
-        (0.04, 0.015), 0.92, 0.090,
+        (0.04, 0.012), 0.92, 0.098,
         boxstyle="square,pad=0",
         facecolor="#FFFFFF",
         edgecolor=border,
@@ -2190,7 +2218,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     fig.patches.append(footer_box)
 
     footer_accent = patches.Rectangle(
-        (0.04, 0.015), 0.004, 0.090,
+        (0.04, 0.012), 0.004, 0.098,
         facecolor=blue,
         edgecolor="none",
         zorder=2,
@@ -2199,31 +2227,55 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
     )
     fig.patches.append(footer_accent)
 
-    footer_lines = []
+    raw_footer_entries = []
     if daily_summary:
-        footer_lines.append(
+        raw_footer_entries.append(
             f"Daily Summary — Forecasted: {daily_summary.get('forecast_energy', 'N/A')} | "
             f"Weather-Corrected: {daily_summary.get('wc_energy', 'Pending')} | "
             f"Simulated PV: {daily_summary.get('sim_energy', 'Pending')} | "
             f"Residual Diff: {daily_summary.get('residual_diff', 'Pending')}"
         )
-        footer_lines.append(
+        raw_footer_entries.append(
             f"Diagnosis: {daily_summary.get('diagnosis', 'N/A')} | "
             f"Recommended Decision: {daily_summary.get('decision', 'N/A')} | "
-            f"Production Data Type: Simulated (pvlib virtual 1,000 kWp plant)"
+            f"Production Data Type: Simulated (pvlib virtual {cap:,.0f} kWp plant)"
         )
     if scenario_note:
-        footer_lines.extend(textwrap.wrap(scenario_note, width=155))
+        raw_footer_entries.append(scenario_note)
 
-    y_pos = 0.088
+    cleaned_entries = [_clean_pdf_text(e) for e in raw_footer_entries if e]
+
+    def _wrap_footer(entries, width):
+        out = []
+        for entry in entries:
+            out.extend(textwrap.wrap(entry, width=width, break_long_words=False, break_on_hyphens=False))
+        return out
+
+    footer_lines = _wrap_footer(cleaned_entries, width=160)
+    if len(footer_lines) > 4:
+        footer_lines = _wrap_footer(cleaned_entries, width=185)
+    if len(footer_lines) > 4:
+        footer_lines = footer_lines[:4]
+        if len(footer_lines[-1]) > 3:
+            footer_lines[-1] = footer_lines[-1][:-3].rstrip() + "..."
+
     footer_title = "DAILY SUMMARY & REPORT NOTES" if daily_summary else ("DAY CONDITIONS & FORECAST INPUTS" if include_details else "DAY CONDITIONS")
-    fig.text(0.052, y_pos, footer_title, fontsize=8.3, fontweight="bold", color=navy, zorder=3)
-    for l in footer_lines[:3]:
-        y_pos -= 0.019
-        fig.text(0.052, y_pos, _clean_pdf_text(l), fontsize=8.0, color=text_dark, zorder=3)
+    fig.text(0.052, 0.094, footer_title, fontsize=8.1, fontweight="bold", color=navy, zorder=3)
+    fig.text(0.950, 0.094, f"SolarForecast · Generated {pd.Timestamp.now():%Y-%m-%d %H:%M}",
+             fontsize=7.4, color=text_muted, ha="right", style="italic", zorder=3)
 
-    fig.text(0.95, 0.022, f"SolarForecast · Generated {pd.Timestamp.now():%Y-%m-%d %H:%M}",
-             fontsize=7.6, color=text_muted, ha="right", style="italic", zorder=3)
+    if len(footer_lines) <= 3:
+        max_len = max((len(ln) for ln in footer_lines), default=0)
+        f_size = 7.3 if max_len > 150 else 7.7
+        y_pos, y_step = 0.075, 0.020
+    else:
+        max_len = max(len(ln) for ln in footer_lines)
+        f_size = 6.8 if max_len > 165 else 7.2
+        y_pos, y_step = 0.077, 0.0175
+
+    for l in footer_lines:
+        fig.text(0.052, y_pos, l, fontsize=f_size, color=text_dark, zorder=3)
+        y_pos -= y_step
 
     buf = io.BytesIO()
     with PdfPages(buf) as pdf:
@@ -2249,22 +2301,31 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                     return [np.nan] * 24
                 return actual_inputs[column].to_numpy()
 
-            def _draw_table(ax, headers, rows, fontsize=7.8):
+            def _draw_table(ax, headers, rows, fontsize=7.8, col_widths=None, header_fontsize=None):
                 ax.axis("off")
                 safe_headers = [_clean_pdf_text(h) for h in headers]
                 safe_rows = [[_clean_pdf_text(c) for c in r] for r in rows]
-                table = ax.table(cellText=safe_rows, colLabels=safe_headers, loc="center", cellLoc="center")
+                table_kwargs = dict(cellText=safe_rows, colLabels=safe_headers, loc="center", cellLoc="center")
+                if col_widths is not None:
+                    table_kwargs["colWidths"] = col_widths
+                table = ax.table(**table_kwargs)
                 table.auto_set_font_size(False)
                 table.set_fontsize(fontsize)
-                row_height = 1.0 / (len(safe_rows) + 1)
+                has_multiline_hdr = any("\n" in h for h in safe_headers)
+                hdr_mult = 2.05 if has_multiline_hdr else 1.15
+                data_height = 1.0 / (len(safe_rows) + hdr_mult)
+                hdr_height = data_height * hdr_mult
+                h_fs = header_fontsize if header_fontsize is not None else fontsize
                 for (row_idx, _), cell in table.get_celld().items():
-                    cell.set_height(row_height)
+                    cell.set_height(hdr_height if row_idx == 0 else data_height)
                     cell.set_edgecolor("#DCE6F5")
                     cell.set_linewidth(0.45)
                     if row_idx == 0:
                         cell.set_facecolor(navy)
                         cell.get_text().set_color("#FFFFFF")
                         cell.get_text().set_fontweight("bold")
+                        cell.get_text().set_fontsize(h_fs)
+                        cell.get_text().set_linespacing(1.12)
                     else:
                         cell.set_facecolor("#FFFFFF" if row_idx % 2 else "#F2F6FC")
                         cell.get_text().set_color(text_dark)
@@ -2274,7 +2335,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                 detail.text(0.045, 0.955, title_ver, fontsize=16, fontweight="bold", color=navy)
                 detail.text(0.045, 0.925,
                             _clean_pdf_text(f"{city_name} | {pd.Timestamp(date):%A, %d %B %Y} | Day-Ahead Forecast vs Weather-Corrected Forecast vs Simulated PV Production"),
-                            fontsize=9.5, color=text_muted)
+                            fontsize=9.2, color=text_muted)
                 compared = actual.notna()
                 compared_hours = int(compared.sum())
                 if compared_hours:
@@ -2287,7 +2348,7 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                     detail.text(0.045, 0.895,
                                 _clean_pdf_text(f"Compared {compared_hours}/24 hours | Forecast {forecast_compared:,.1f} kWh{wc_str} | "
                                                 f"Simulated PV {actual_compared:,.1f} kWh (Virtual Plant)"),
-                                fontsize=9.0, fontweight="bold", color=text_dark)
+                                fontsize=8.4, fontweight="bold", color=text_dark)
 
                 power_rows = []
                 for hour in range(24):
@@ -2321,22 +2382,30 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                     ])
 
                 detail.text(0.045, 0.86, "Power (Forecast, Weather-Corrected & Simulated PV), Irradiance & Temperature", fontsize=9.8, fontweight="bold", color=navy)
-                _draw_table(detail.add_axes([0.04, 0.465, 0.92, 0.37]),
-                            ["Hour", "Forecast kW", "Weather-Corr kW", "Sim. PV kW", "Error kW", "FC Irrad.", "Obs. Irrad.",
-                             "FC Temp (C)", "Obs. Temp (C)", "FC Cloud %", "Obs. Cloud %"], power_rows, 7.2)
-                detail.text(0.045, 0.43, "Humidity, Wind (2 m), Atmospheric AOD & Precipitation", fontsize=9.8, fontweight="bold", color=navy)
-                _draw_table(detail.add_axes([0.04, 0.025, 0.92, 0.37]),
-                            ["Hour", "FC Hum. %", "Obs. Hum. %", "FC Wind m/s", "Obs. Wind m/s",
-                             "FC AOD", "Obs. AOD", "Precip. Prob. %", "Obs. Precip. mm"], env_rows, 7.8)
+                _draw_table(detail.add_axes([0.04, 0.460, 0.92, 0.382]),
+                            ["Hour", "Forecast\nPower (kW)", "Weather-Corrected\nPower (kW)", "Simulated PV\nPower (kW)",
+                             "Forecast\nError (kW)", "Forecast\nIrradiance (W/m2)", "Observed\nIrradiance (W/m2)",
+                             "Forecast\nTemperature (C)", "Observed\nTemperature (C)",
+                             "Forecast\nCloud Cover (%)", "Observed\nCloud Cover (%)"],
+                            power_rows, fontsize=7.2, header_fontsize=6.4,
+                            col_widths=[0.052, 0.082, 0.114, 0.088, 0.078, 0.106, 0.106, 0.096, 0.096, 0.091, 0.091])
+                detail.text(0.045, 0.426, "Humidity, Wind Speed (2 m), Atmospheric Dust (AOD) & Precipitation", fontsize=9.8, fontweight="bold", color=navy)
+                _draw_table(detail.add_axes([0.04, 0.022, 0.92, 0.382]),
+                            ["Hour", "Forecast\nHumidity (%)", "Observed\nHumidity (%)",
+                             "Forecast Wind\nSpeed (m/s)", "Observed Wind\nSpeed (m/s)",
+                             "Forecast Dust\n(AOD 550 nm)", "Observed Dust\n(AOD 550 nm)",
+                             "Forecast Precipitation\nProbability (%)", "Observed\nPrecipitation (mm)"],
+                            env_rows, fontsize=7.6, header_fontsize=7.0,
+                            col_widths=[0.058, 0.106, 0.106, 0.114, 0.114, 0.114, 0.114, 0.146, 0.128])
             else:
                 detail.text(0.045, 0.955, "Day-Ahead Detailed Weather & Generation Forecast", fontsize=17, fontweight="bold", color=navy)
                 detail.text(0.045, 0.925,
                             _clean_pdf_text(f"{city_name} | {pd.Timestamp(date):%A, %d %B %Y} | Complete hourly forecast profile (Verification Pending)"),
-                            fontsize=10, color=text_muted)
+                            fontsize=9.5, color=text_muted)
                 peak_hr = int(pred.idxmax().hour if hasattr(pred.index, "hour") else pred.values.argmax())
                 detail.text(0.045, 0.895,
                             _clean_pdf_text(f"Total Forecast Generation: {float(pred.sum()):,.1f} kWh | Peak Generation: {float(pred.max()):,.1f} kW at {peak_hr:02d}:00 | Simulated PV Production: Pending"),
-                            fontsize=9.2, fontweight="bold", color=text_dark)
+                            fontsize=8.6, fontweight="bold", color=text_dark)
 
                 fc_power_rows = []
                 for hour in range(24):
@@ -2361,13 +2430,18 @@ def _make_pdf_impl(date, kpis, Xday, pred, clear, actual, scenario_note, actual_
                     ])
 
                 detail.text(0.045, 0.86, "Generation & Solar / Thermal Conditions", fontsize=10, fontweight="bold", color=navy)
-                _draw_table(detail.add_axes([0.04, 0.465, 0.92, 0.37]),
-                            ["Hour", "Forecast kW", "Clear-Sky kW", "Irradiance W/m2", "Clear Irrad.",
-                             "Temperature (C)", "Cloud Cover %"], fc_power_rows, 7.8)
-                detail.text(0.045, 0.43, "Atmospheric & Environmental Factors", fontsize=10, fontweight="bold", color=navy)
-                _draw_table(detail.add_axes([0.04, 0.025, 0.92, 0.37]),
-                            ["Hour", "Humidity %", "Wind Speed 2m m/s", "Atmospheric AOD", "Precipitation Prob. %"],
-                            fc_env_rows, 8.0)
+                _draw_table(detail.add_axes([0.04, 0.460, 0.92, 0.382]),
+                            ["Hour", "Forecast\nPower (kW)", "Clear-Sky\nPower (kW)",
+                             "Solar Irradiance\n(W/m2)", "Clear-Sky\nIrradiance (W/m2)",
+                             "Temperature\n(C)", "Cloud Cover\n(%)"],
+                            fc_power_rows, fontsize=7.8, header_fontsize=7.5,
+                            col_widths=[0.09, 0.14, 0.14, 0.17, 0.18, 0.14, 0.14])
+                detail.text(0.045, 0.426, "Atmospheric & Environmental Factors", fontsize=10, fontweight="bold", color=navy)
+                _draw_table(detail.add_axes([0.04, 0.022, 0.92, 0.382]),
+                            ["Hour", "Humidity\n(%)", "Wind Speed at 2 m\n(m/s)",
+                             "Atmospheric Dust\n(AOD 550 nm)", "Precipitation\nProbability (%)"],
+                            fc_env_rows, fontsize=8.0, header_fontsize=7.6,
+                            col_widths=[0.12, 0.18, 0.23, 0.24, 0.23])
 
             pdf.savefig(detail, facecolor=detail.get_facecolor(), edgecolor="none")
     return buf.getvalue()
