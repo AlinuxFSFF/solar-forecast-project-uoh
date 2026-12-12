@@ -17,9 +17,6 @@ import streamlit as st
 
 import solar_core as sc
 import forecast_weather as fw
-import importlib
-importlib.reload(sc)
-importlib.reload(fw)
 
 NAVY, BLUE, BG, BORDER, FIELD = "#1C2F5E", "#2B6CC4", "#F7F9FC", "#C9D8EE", "#EBF3FC"
 ORANGE, GREEN, RED = "#B8620A", "#1E7B4C", "#C0392B"
