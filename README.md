@@ -87,12 +87,7 @@ python main.py
 python train_model.py
 ```
 
-### Demo Authentication
 
-The login screen uses configurable environment variables (defaulting to demo credentials if unset):
-
-- `SOLAR_APP_USER` (default: `admin`)
-- `SOLAR_APP_PASSWORD` (default: `admin`)
 
 ---
 
