@@ -326,7 +326,7 @@ def _sync_sequential_log_cached(today_str, cur_hour, src_tmw, maint_sig, _X_tmw)
     model, meta = get_model()
     pred_tmw = sc.predict(model, _X_tmw, meta["features"])
     pred_tmw = sc.apply_soiling_to_prediction(pred_tmw, tomorrow)
-    sc.record_day_ahead_forecast(today, tomorrow, _X_tmw, pred_tmw, src_tmw)
+    sc.record_day_ahead_forecast(today, tomorrow, _X_tmw, pred_tmw, src_tmw, soiling_applied=True)
     clim = get_clear_sky_clim()
     d_cur = pd.Timestamp("2026-10-19")
     while d_cur <= today:
@@ -743,7 +743,7 @@ def page_dashboard(ctx):
     feats = ctx.meta["features"]
     pred = sc.predict(ctx.model, X, feats)
     pred = sc.apply_soiling_to_prediction(pred, day)
-    sc.record_day_ahead_forecast(ctx.today, day, X, pred, src)
+    sc.record_day_ahead_forecast(ctx.today, day, X, pred, src, soiling_applied=True)
     pred = sc.apply_maintenance_to_prediction(pred, day)
     clear = sc.predict(ctx.model, sc.clear_sky_inputs(X), feats)
     k = forecast_kpis(pred, X)
@@ -959,7 +959,7 @@ def render_forecast_results(ctx, day, base_X, base_src, res):
     state = res["state"]
     Xs, pred, pred_raw, clear, modified = scenario_forecast(ctx, base_X, res)
     if not modified:
-        sc.record_day_ahead_forecast(ctx.today, day, Xs, pred_raw, base_src)
+        sc.record_day_ahead_forecast(ctx.today, day, Xs, pred_raw, base_src, soiling_applied=True)
     main_cond, sub_cond, cond_color_key = sc.describe_day_state(
         Xs, pred, res["inputs"], res["issues"], res.get("warnings")
     )
@@ -1133,7 +1133,8 @@ def page_verification(ctx):
                 f"Preliminary Accuracy (to {last_hr:02d}:00)" if is_today_live else "24-Hour Accuracy",
                 f"MAPE {m_fmt['mape']} ({m['mape_valid_hours']} valid hrs)", "#44556F", GREEN)
         with c2:
-            kpi(f"{f_kwh:,.2f} kWh", "Day-Ahead Forecast Energy",
+            kpi(f"{f_kwh:,.2f} kWh",
+                "Day-Ahead Forecast Energy (Full 24h)" if is_today_live else "Day-Ahead Forecast Energy",
                 (f"{energy_diff:+,.2f} kWh vs Sim. PV" + (f" (to {last_hr:02d}:00)" if is_today_live else "")) if pd.notna(energy_diff) else "N/A",
                 GREEN if (pd.notna(energy_diff) and abs(energy_diff) < 350) else ORANGE, BLUE)
         with c3:
