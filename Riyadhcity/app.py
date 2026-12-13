@@ -192,12 +192,12 @@ def get_seasonal_ranges(day_str):
     return sc.seasonal_ranges(get_daily_params_table(), pd.Timestamp(day_str))
 
 
-@st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Riyadh...")
+@st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Hail...")
 def get_tomorrow_weather(today_str):
     return fw.fetch_tomorrow(get_clear_sky_clim(), today=today_str)
 
 
-def riyadh_today():
+def hail_today():
     return pd.Timestamp.now(tz=fw.TZ).tz_localize(None).normalize()
 
 
@@ -243,7 +243,7 @@ def tomorrow_weather(ctx, force=False):
         X, info = get_tomorrow_weather(str(ctx.today.date()))
         st.session_state.pop("_wx_fail_ts", None)
         st.session_state.pop("_wx_fail_msg", None)
-        src_base = info.get("source") or "Open-Meteo weather forecast for Riyadh"
+        src_base = info.get("source") or "Open-Meteo weather forecast for Hail"
         return X, f"{src_base} (fetched {info['fetched_at']})", True
     except Exception as exc:
         err_str = f"{type(exc).__name__}: {exc}"
@@ -268,7 +268,7 @@ def context():
         "mape": float(m.get("mape_pct", 7.5)),
         "r2": float(m.get("r2", 0.95)),
     }
-    today = riyadh_today()
+    today = hail_today()
     tomorrow = today + pd.Timedelta(days=1)
     thresholds = get_decision_thresholds(str(tomorrow.date()))
     return SimpleNamespace(
@@ -326,7 +326,7 @@ def _sync_sequential_log_cached(today_str, cur_hour, src_tmw, maint_sig, _X_tmw)
     model, meta = get_model()
     pred_tmw = sc.predict(model, _X_tmw, meta["features"])
     pred_tmw = sc.apply_soiling_to_prediction(pred_tmw, tomorrow)
-    sc.record_day_ahead_forecast(today, tomorrow, _X_tmw, pred_tmw, src_tmw)
+    sc.record_day_ahead_forecast(today, tomorrow, _X_tmw, pred_tmw, src_tmw, soiling_applied=True)
     clim = get_clear_sky_clim()
     d_cur = pd.Timestamp("2026-10-19")
     while d_cur <= today:
@@ -647,7 +647,7 @@ def fig_hourly_compare(index, pred, actual, day, chart_type="Line", entry=None, 
 
     fig.update_xaxes(tickformat="%H:%M", dtick=3 * 3600 * 1000, range=[day - pd.Timedelta(minutes=30),
                      day + pd.Timedelta(hours=23, minutes=30)],
-                     title=f"Hour of day — {fmt_day(day)} (Riyadh time, UTC+3)")
+                     title=f"Hour of day — {fmt_day(day)} (Hail time, UTC+3)")
     fig.update_yaxes(title="Power (kW)")
     return style_fig(fig)
 
@@ -687,7 +687,7 @@ def fig_forecast_module(Xday, pred, clear, actual, day, chart_type="Bar", height
         fig.add_trace(go.Scatter(x=labels, y=actual.values, name="Simulated PV Production", mode="lines+markers",
                                  line=dict(color=BLUE, width=2.5, dash="dot"), marker=dict(size=6),
                                  hovertemplate="%{y:.1f} kW<extra>Simulated PV Production</extra>"))
-    fig.update_xaxes(title=f"Hour of day — {fmt_day(day)} (Riyadh time, UTC+3)", tickangle=-45, type="category")
+    fig.update_xaxes(title=f"Hour of day — {fmt_day(day)} (Hail time, UTC+3)", tickangle=-45, type="category")
     fig.update_yaxes(title="Power (kW)")
     return style_fig(fig, height=height)
 
@@ -706,7 +706,7 @@ def page_login():
                 f'stroke="#C9700F" stroke-width="7"/>{rays}</svg>'
                 f'<div style="color:white;font-size:2.1rem;font-weight:700;margin-top:1rem">SolarForecast</div>'
                 f'<div style="color:#8FA6CF;font-size:1.05rem;margin-top:2.2rem;line-height:1.6">'
-                f'AI-Powered Energy Intelligence<br>for Saudi Arabia (Riyadh)</div>'
+                f'AI-Powered Energy Intelligence<br>for Saudi Arabia (Hail)</div>'
                 f'<div style="width:260px;height:7px;background:{BLUE};margin-top:2rem"></div>',
                 unsafe_allow_html=True)
     with right:
@@ -743,7 +743,7 @@ def page_dashboard(ctx):
     feats = ctx.meta["features"]
     pred = sc.predict(ctx.model, X, feats)
     pred = sc.apply_soiling_to_prediction(pred, day)
-    sc.record_day_ahead_forecast(ctx.today, day, X, pred, src)
+    sc.record_day_ahead_forecast(ctx.today, day, X, pred, src, soiling_applied=True)
     pred = sc.apply_maintenance_to_prediction(pred, day)
     clear = sc.predict(ctx.model, sc.clear_sky_inputs(X), feats)
     k = forecast_kpis(pred, X)
@@ -828,7 +828,7 @@ def cb_fetch_weather(ctx, ranges, force=True):
     _fc_set_widgets(vals)
     issues, warnings = sc.validate_inputs(vals, ranges, X["Clear Sky Irradiance"].max())
     _fc_accept(vals, issues, warnings)
-    st.session_state["fc_msg"] = (("success", "Inputs filled from tomorrow's weather forecast for Riyadh.") if live else
+    st.session_state["fc_msg"] = (("success", "Inputs filled from tomorrow's weather forecast for Hail.") if live else
                                   ("warning", "Weather service unreachable — typical seasonal values were used instead."))
 
 
@@ -937,7 +937,7 @@ def page_forecast(ctx):
             if res is None:
                 card_title(f"Forecast Results — {fmt_day(day)}")
                 st.info("No forecast yet. Enter the input values and press RUN FORECAST, "
-                        "or use “Fetch tomorrow's weather — Riyadh”.")
+                        "or use “Fetch tomorrow's weather — Hail”.")
                 return
             render_forecast_results(ctx, day, base_X, base_src, res)
 
@@ -959,7 +959,7 @@ def render_forecast_results(ctx, day, base_X, base_src, res):
     state = res["state"]
     Xs, pred, pred_raw, clear, modified = scenario_forecast(ctx, base_X, res)
     if not modified:
-        sc.record_day_ahead_forecast(ctx.today, day, Xs, pred_raw, base_src)
+        sc.record_day_ahead_forecast(ctx.today, day, Xs, pred_raw, base_src, soiling_applied=True)
     main_cond, sub_cond, cond_color_key = sc.describe_day_state(
         Xs, pred, res["inputs"], res["issues"], res.get("warnings")
     )
@@ -1133,7 +1133,8 @@ def page_verification(ctx):
                 f"Preliminary Accuracy (to {last_hr:02d}:00)" if is_today_live else "24-Hour Accuracy",
                 f"MAPE {m_fmt['mape']} ({m['mape_valid_hours']} valid hrs)", "#44556F", GREEN)
         with c2:
-            kpi(f"{f_kwh:,.2f} kWh", "Day-Ahead Forecast Energy",
+            kpi(f"{f_kwh:,.2f} kWh",
+                "Day-Ahead Forecast Energy (Full 24h)" if is_today_live else "Day-Ahead Forecast Energy",
                 (f"{energy_diff:+,.2f} kWh vs Sim. PV" + (f" (to {last_hr:02d}:00)" if is_today_live else "")) if pd.notna(energy_diff) else "N/A",
                 GREEN if (pd.notna(energy_diff) and abs(energy_diff) < 350) else ORANGE, BLUE)
         with c3:
