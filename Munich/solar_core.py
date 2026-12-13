@@ -231,10 +231,45 @@ def retrain_model(df=None, seed=None):
 
 
 # ------------------------------------------------------------------ Forecasting
+_MAX_TILT_GAIN = 2.30          # Max physical POA/GHI gain observed for Munich 35° tilt (never clips real data)
+
+
+def _temperature_protection_factor(temp_c):
+    """Commercial PV/inverter ambient temperature operating & protection curve (IEC 61215 / IEC 62109):
+    - Normal operating envelope: -25°C to +50°C -> factor 1.0 (unmodified ML output).
+    - High-temp inverter thermal derating: +50°C -> +60°C (smooth linear reduction to 0.0).
+    - Cold over-voltage protection derating: -25°C -> -40°C (smooth linear reduction to 0.0).
+    - Equipment protection shutdown: <= -40°C or >= +60°C -> factor 0.0 (0.0 kW)."""
+    t = np.asarray(temp_c, dtype=float)
+    f = np.ones_like(t, dtype=float)
+    hot_derate = (t > 50.0) & (t < 60.0)
+    f = np.where(hot_derate, (60.0 - t) / 10.0, f)
+    f = np.where(t >= 60.0, 0.0, f)
+    cold_derate = (t < -25.0) & (t > -40.0)
+    f = np.where(cold_derate, (t + 40.0) / 15.0, f)
+    f = np.where(t <= -40.0, 0.0, f)
+    return np.clip(f, 0.0, 1.0)
+
+
 def predict(model, X, features):
-    """Predicted PV power (kW). Never negative, and zero when there is no sunlight."""
+    """Physics-informed predicted PV power (kW):
+    1. Non-negative and strictly 0.0 kW when Irradiance <= 0.
+    2. Conservation-of-energy physical ceiling proportional to Irradiance (prevents tree OOD inflation at very low light).
+    3. Commercial inverter/PV ambient temperature protection curve (-40°C to +60°C)."""
     p = np.clip(model.predict(X[list(features)]), 0, None)
-    p = np.where(X["Irradiance"].values <= 0, 0.0, p)
+    irr = np.asarray(X["Irradiance"].values, dtype=float)
+    cap = float(get_station_capacity())
+    if "Clear Sky Irradiance" in X.columns:
+        cs = np.maximum(np.asarray(X["Clear Sky Irradiance"].values, dtype=float), 1.0)
+        kt_hr = np.clip(irr / cs, 0.0, 1.0)
+    else:
+        kt_hr = np.ones_like(irr)
+    eff_gain = 0.90 + (_MAX_TILT_GAIN - 0.90) * np.clip(kt_hr / 0.60, 0.0, 1.0)
+    phys_cap = np.minimum(cap, np.maximum(irr, 0.0) * (cap / 1000.0) * eff_gain)
+    p = np.minimum(p, phys_cap)
+    p = np.where(irr <= 0.0, 0.0, p)
+    if "Temperature" in X.columns:
+        p = p * _temperature_protection_factor(X["Temperature"].values)
     return pd.Series(p, index=X.index)
 
 
@@ -409,6 +444,27 @@ def validate_inputs(inputs, ranges, clear_sky_peak=None):
                 f"({cloud:.0f}% clouds) and moderate atmospheric AOD ({dust:.2f})."
             )
 
+    if max_temp <= -40.0:
+        warnings.append(
+            f"Equipment Protection Shutdown: Max ambient temperature ({max_temp:.1f}°C) is at or below the -40°C "
+            f"IEC 61215 / commercial inverter minimum operating limit (over-voltage & low-temp protection -> 0.0 kW)."
+        )
+    elif max_temp < -25.0:
+        warnings.append(
+            f"Cold Protection Derating: Ambient temperature ({max_temp:.1f}°C) is in the -25°C to -40°C cold "
+            f"protection zone; output is progressively derated to guard against Voc over-voltage."
+        )
+    elif max_temp >= 60.0:
+        warnings.append(
+            f"Equipment Protection Shutdown: Max ambient temperature ({max_temp:.1f}°C) exceeds the +60°C "
+            f"commercial inverter maximum operating limit (cell temperature ~85–90°C -> thermal shutdown 0.0 kW)."
+        )
+    elif max_temp > 50.0:
+        warnings.append(
+            f"Inverter Thermal Derating: Ambient temperature ({max_temp:.1f}°C) is in the +50°C to +60°C inverter "
+            f"thermal derating zone; output is progressively curtailed to protect hardware."
+        )
+
     if (max_temp >= 45.0 and humidity >= 55.0) or (max_temp >= 40.0 and humidity >= 75.0):
         warnings.append(
             f"Note: Max temperature ({max_temp:.1f}°C) combined with high daily humidity ({humidity:.0f}%) "
@@ -447,6 +503,18 @@ def describe_day_state(Xday, pred, inputs=None, issues=None, warnings=None):
     eff_peak = float(Xday["Irradiance"].max())
     cs_peak = float(Xday["Clear Sky Irradiance"].max())
     kt = eff_peak / cs_peak if cs_peak > 0 else 1.0
+
+    # 0. Hardware Protection Shutdown / Derating (IEC 61215 / inverter ambient envelope -40°C .. +60°C)
+    if max_temp <= -40.0:
+        detail = "Below -40°C inverter/PV limit (0 kW)" if float(pred.max()) <= 0.01 else "Cold shutdown during ≤-40°C hrs"
+        return "Protection Shutdown", detail, "red"
+    if max_temp >= 60.0:
+        detail = "Above +60°C inverter limit (0 kW)" if float(pred.max()) <= 0.01 else "Thermal shutdown during ≥60°C hrs"
+        return "Protection Shutdown", detail, "red"
+    if max_temp < -25.0:
+        return "Cold Protection Derating", "Near -40°C Voc limit", "orange"
+    if max_temp > 50.0:
+        return "Thermal Derating", "Inverter protection (50–60°C)", "orange"
 
     # 1. Wind / Storm / Rain condition
     if wind >= 12.0:
@@ -685,7 +753,7 @@ def _opt_float_list(vals, cutoff=None):
     return [float(arr[h]) if h < len(arr) and h <= cutoff and arr[h] is not None and pd.notna(arr[h]) else None for h in range(24)]
 
 
-def record_day_ahead_forecast(issued_date, target_date, X_fc, pred_kw, source="Open-Meteo forecast"):
+def record_day_ahead_forecast(issued_date, target_date, X_fc, pred_kw, source="Open-Meteo forecast", soiling_applied=False):
     """Records or updates the day-ahead forecast issued on `issued_date` for `target_date` (keyed by target_date)."""
     if len(X_fc) != 24 or len(pred_kw) != 24:
         return
@@ -699,6 +767,7 @@ def record_day_ahead_forecast(issued_date, target_date, X_fc, pred_kw, source="O
         "target_date": target_str,
         "saved_at": datetime.now().isoformat(timespec="seconds"),
         "source": source,
+        "soiling_applied": bool(soiling_applied),
         "hours": [f"{h:02d}:00" for h in X_fc.index.hour],
         "forecast_kw": [float(v) for v in pred_kw.values],
         "forecast_irr": [float(v) for v in X_fc["Irradiance"].values],
@@ -931,6 +1000,19 @@ def sync_verification_log(today, clim=None, full_df=None):
     for target_str in sorted(log["entries"].keys()):
         raw_entry = log["entries"][target_str]
         entry = dict(raw_entry)
+        target_ts = pd.Timestamp(entry["target_date"]).normalize()
+        # Apply consistent daily cumulative soiling factor to Simulated PV and legacy unsoiled forecasts
+        soil_factor = float(compute_soiling_state(target_ts)["factor"])
+        if entry.get("forecast_kw") is not None and not entry.get("soiling_applied", False):
+            entry["forecast_kw"] = [
+                None if v is None else round(float(v) * soil_factor, 3)
+                for v in entry["forecast_kw"]
+            ]
+        if entry.get("actual_kw") is not None:
+            entry["actual_kw"] = [
+                None if v is None else round(float(v) * soil_factor, 3)
+                for v in entry["actual_kw"]
+            ]
         if target_str in sched and entry.get("forecast_kw") is not None:
             m_info = sched[target_str]
             is_past_maint = pd.Timestamp(target_str).normalize() < today_ts
@@ -940,7 +1022,6 @@ def sync_verification_log(today, clim=None, full_df=None):
                     for h, v in enumerate(entry["actual_kw"])
                 ]
             entry["maintenance_info"] = m_info
-        target_ts = pd.Timestamp(entry["target_date"]).normalize()
         if target_ts <= tomorrow_ts and entry.get("forecast_kw") is not None:
             browsable[target_str] = entry
         elif target_ts > tomorrow_ts:
@@ -1149,6 +1230,7 @@ def compute_weather_corrected_forecast(model, features, entry, clim, target_date
     out = pd.Series(np.nan, index=idx, dtype=float, name="Weather-Corrected Forecast (kW)")
     if valid_mask.any():
         p_valid = predict(model, X_obs.loc[valid_mask], features)
+        p_valid = apply_soiling_to_prediction(p_valid, t_day)
         out.loc[valid_mask] = p_valid.values
     return out
 
