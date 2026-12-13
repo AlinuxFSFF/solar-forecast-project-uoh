@@ -24,9 +24,9 @@ FORECAST_LOG_FILE = BASE / "model" / "forecast_log.json"
 MAX_LOG_DAYS = 365             # Maximum sequential verification history kept (1 full year)
 
 STATION = {
-    "name": "Hail",
-    "city": "Hail",
-    "lat": 27.5114, "lon": 41.6907, "altitude_m": 968,
+    "name": "Riyadh",
+    "city": "Riyadh",
+    "lat": 24.7206, "lon": 46.7056, "altitude_m": 614,
     "plant_type": "Virtual / Simulated PV Plant (1,000 kWp — not connected to physical SCADA meters)",
     "tilt": "25° (fixed)", "azimuth": "180° (South)",
     "system_loss": "14 %", "gamma": "-0.35 % / °C",
@@ -56,17 +56,17 @@ SCIENTIFIC_BOUNDS = {
     "rain_prob": (0.0, 100.0),
 }
 
-# Historical local climate envelope for Hail City (outside -> forecasts immediately with a climatic warning)
+# Historical local climate envelope for Riyadh City (outside -> forecasts immediately with a climatic warning)
 CLIMATE_BOUNDS = {
-    "peak_irr": (80.0, 1200.0),
-    "max_temp": (-2.0, 49.0),
+    "peak_irr": (80.0, 1180.0),
+    "max_temp": (5.0, 52.0),
     "cloud": (0.0, 100.0),
-    "humidity": (2.0, 99.0),
-    "wind": (0.2, 17.0),
+    "humidity": (2.0, 98.0),
+    "wind": (0.2, 16.0),
     "dust": (0.02, 3.5),
     "rain_prob": (0.0, 100.0),
 }
-COLD_DAY_MAX_C = 12.0
+COLD_DAY_MAX_C = 16.0
 SEASON_WINDOW_DAYS = 15        # +- days around the forecast day used for seasonal typical ranges
 
 # Internal advisory states (no uncalibrated confidence rating)
@@ -231,7 +231,7 @@ def retrain_model(df=None, seed=None):
 
 
 # ------------------------------------------------------------------ Forecasting
-_MAX_TILT_GAIN = 1.75          # Max physical POA/GHI gain observed for Hail 28° tilt (never clips real data)
+_MAX_TILT_GAIN = 1.60          # Max physical POA/GHI gain observed for Riyadh 25° tilt (never clips real data)
 
 
 def _temperature_protection_factor(temp_c):
@@ -242,9 +242,11 @@ def _temperature_protection_factor(temp_c):
     - Equipment protection shutdown: <= -40°C or >= +60°C -> factor 0.0 (0.0 kW)."""
     t = np.asarray(temp_c, dtype=float)
     f = np.ones_like(t, dtype=float)
+    # High-temperature derating & thermal shutdown
     hot_derate = (t > 50.0) & (t < 60.0)
     f = np.where(hot_derate, (60.0 - t) / 10.0, f)
     f = np.where(t >= 60.0, 0.0, f)
+    # Cold over-voltage derating & low-temperature shutdown
     cold_derate = (t < -25.0) & (t > -40.0)
     f = np.where(cold_derate, (t + 40.0) / 15.0, f)
     f = np.where(t <= -40.0, 0.0, f)
@@ -264,6 +266,7 @@ def predict(model, X, features):
         kt_hr = np.clip(irr / cs, 0.0, 1.0)
     else:
         kt_hr = np.ones_like(irr)
+    # Diffuse low-kt sky has no direct-beam tilt boost (~0.90 kW per W/m² per MWp); clear sky reaches _MAX_TILT_GAIN
     eff_gain = 0.90 + (_MAX_TILT_GAIN - 0.90) * np.clip(kt_hr / 0.60, 0.0, 1.0)
     phys_cap = np.minimum(cap, np.maximum(irr, 0.0) * (cap / 1000.0) * eff_gain)
     p = np.minimum(p, phys_cap)

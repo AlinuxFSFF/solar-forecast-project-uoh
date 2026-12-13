@@ -192,12 +192,12 @@ def get_seasonal_ranges(day_str):
     return sc.seasonal_ranges(get_daily_params_table(), pd.Timestamp(day_str))
 
 
-@st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Hail...")
+@st.cache_data(ttl=1800, show_spinner="Fetching tomorrow's weather forecast for Riyadh...")
 def get_tomorrow_weather(today_str):
     return fw.fetch_tomorrow(get_clear_sky_clim(), today=today_str)
 
 
-def hail_today():
+def riyadh_today():
     return pd.Timestamp.now(tz=fw.TZ).tz_localize(None).normalize()
 
 
@@ -243,7 +243,7 @@ def tomorrow_weather(ctx, force=False):
         X, info = get_tomorrow_weather(str(ctx.today.date()))
         st.session_state.pop("_wx_fail_ts", None)
         st.session_state.pop("_wx_fail_msg", None)
-        src_base = info.get("source") or "Open-Meteo weather forecast for Hail"
+        src_base = info.get("source") or "Open-Meteo weather forecast for Riyadh"
         return X, f"{src_base} (fetched {info['fetched_at']})", True
     except Exception as exc:
         err_str = f"{type(exc).__name__}: {exc}"
@@ -268,7 +268,7 @@ def context():
         "mape": float(m.get("mape_pct", 7.5)),
         "r2": float(m.get("r2", 0.95)),
     }
-    today = hail_today()
+    today = riyadh_today()
     tomorrow = today + pd.Timedelta(days=1)
     thresholds = get_decision_thresholds(str(tomorrow.date()))
     return SimpleNamespace(
@@ -647,7 +647,7 @@ def fig_hourly_compare(index, pred, actual, day, chart_type="Line", entry=None, 
 
     fig.update_xaxes(tickformat="%H:%M", dtick=3 * 3600 * 1000, range=[day - pd.Timedelta(minutes=30),
                      day + pd.Timedelta(hours=23, minutes=30)],
-                     title=f"Hour of day — {fmt_day(day)} (Hail time, UTC+3)")
+                     title=f"Hour of day — {fmt_day(day)} (Riyadh time, UTC+3)")
     fig.update_yaxes(title="Power (kW)")
     return style_fig(fig)
 
@@ -687,7 +687,7 @@ def fig_forecast_module(Xday, pred, clear, actual, day, chart_type="Bar", height
         fig.add_trace(go.Scatter(x=labels, y=actual.values, name="Simulated PV Production", mode="lines+markers",
                                  line=dict(color=BLUE, width=2.5, dash="dot"), marker=dict(size=6),
                                  hovertemplate="%{y:.1f} kW<extra>Simulated PV Production</extra>"))
-    fig.update_xaxes(title=f"Hour of day — {fmt_day(day)} (Hail time, UTC+3)", tickangle=-45, type="category")
+    fig.update_xaxes(title=f"Hour of day — {fmt_day(day)} (Riyadh time, UTC+3)", tickangle=-45, type="category")
     fig.update_yaxes(title="Power (kW)")
     return style_fig(fig, height=height)
 
@@ -706,7 +706,7 @@ def page_login():
                 f'stroke="#C9700F" stroke-width="7"/>{rays}</svg>'
                 f'<div style="color:white;font-size:2.1rem;font-weight:700;margin-top:1rem">SolarForecast</div>'
                 f'<div style="color:#8FA6CF;font-size:1.05rem;margin-top:2.2rem;line-height:1.6">'
-                f'AI-Powered Energy Intelligence<br>for Saudi Arabia (Hail)</div>'
+                f'AI-Powered Energy Intelligence<br>for Saudi Arabia (Riyadh)</div>'
                 f'<div style="width:260px;height:7px;background:{BLUE};margin-top:2rem"></div>',
                 unsafe_allow_html=True)
     with right:
@@ -828,7 +828,7 @@ def cb_fetch_weather(ctx, ranges, force=True):
     _fc_set_widgets(vals)
     issues, warnings = sc.validate_inputs(vals, ranges, X["Clear Sky Irradiance"].max())
     _fc_accept(vals, issues, warnings)
-    st.session_state["fc_msg"] = (("success", "Inputs filled from tomorrow's weather forecast for Hail.") if live else
+    st.session_state["fc_msg"] = (("success", "Inputs filled from tomorrow's weather forecast for Riyadh.") if live else
                                   ("warning", "Weather service unreachable — typical seasonal values were used instead."))
 
 
@@ -937,7 +937,7 @@ def page_forecast(ctx):
             if res is None:
                 card_title(f"Forecast Results — {fmt_day(day)}")
                 st.info("No forecast yet. Enter the input values and press RUN FORECAST, "
-                        "or use “Fetch tomorrow's weather — Hail”.")
+                        "or use “Fetch tomorrow's weather — Riyadh”.")
                 return
             render_forecast_results(ctx, day, base_X, base_src, res)
 

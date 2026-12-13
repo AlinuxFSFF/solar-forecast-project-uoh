@@ -21,9 +21,9 @@ import pandas as pd
 
 BASE = Path(__file__).parent
 DATA_FILE = BASE / "solar_cleaned.csv"
-CITY_NAME = "Hail"
-LAT, LON = 27.5114, 41.6907
-TZ = "Asia/Riyadh"                               # Saudi Arabia time zone (UTC+3), also used by Hail
+CITY_NAME = "Riyadh"
+LAT, LON = 24.7206, 46.7056
+TZ = "Asia/Riyadh"
 WIND_10M_TO_2M = (2.0 / 10.0) ** 0.143          # power law, NASA WS2M is at 2 m, Open-Meteo/MET at 10 m
 
 FC_URL = "https://api.open-meteo.com/v1/forecast"
@@ -139,7 +139,7 @@ def _try_fetch_aod(extra, target_index):
 
 
 def _to_features(w, aod, clim):
-    """Open-Meteo hourly frames -> model features aligned to NASA POWER [H, H+1) conventions (Hail local time).
+    """Open-Meteo hourly frames -> model features aligned to NASA POWER [H, H+1) conventions (Riyadh local time).
     - Preceding-hour integrated variables (shortwave_radiation, precipitation, precipitation_probability):
       Open-Meteo value at H+1 covers [H, H+1).
     - Instantaneous variables (temperature_2m, relative_humidity_2m, cloud_cover, wind_speed_10m, AOD):
@@ -245,7 +245,7 @@ def _fetch_tomorrow_metno(clim, tomorrow):
 
 # ------------------------------------------------------------------ Public API
 def fetch_tomorrow(clim=None, today=None):
-    """Hourly model inputs for tomorrow (Hail) from Open-Meteo Weather API + Air Quality API,
+    """Hourly model inputs for tomorrow (Riyadh) from Open-Meteo Weather API + Air Quality API,
     with automatic MET Norway live fallback if Open-Meteo is unreachable or rate-limited.
     Returns (DataFrame with 24 rows, info dict)."""
     clim = clear_sky_climatology() if clim is None else clim
@@ -298,7 +298,7 @@ def fetch_rain_outlook(date):
 
 
 def fetch_day_actuals(date, clim=None):
-    """Fetches observed/analysis hourly weather for `date` (Hail) from Open-Meteo to compute simulated PV production."""
+    """Fetches observed/analysis hourly weather for `date` (Riyadh) from Open-Meteo to compute simulated PV production."""
     clim = clear_sky_climatology() if clim is None else clim
     d = pd.Timestamp(date).normalize()
     s_str = d.strftime("%Y-%m-%d")
